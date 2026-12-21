@@ -8,9 +8,10 @@
   method on ``/api/health`` too. The login is the one door: only the lifespan and ``GET
   /api/health`` pass it untouched; a websocket is closed with 1008 (with or without a login, from
   any site), and nothing behind the login runs for it.
-- A wrong password, an unknown name (checked against a random hash: the same scrypt work) or a
-  header that is not Basic credentials is a 401 after the failure wait; no header at all is a 401
-  without the wait (a browser's first request) and without any check.
+- A wrong password or an unknown name (checked against a random hash: the same scrypt work) is
+  a 401 after the failure wait; no header at all (a browser's first request) or a header that is
+  not Basic credentials — another scheme, bad base64, a header over 4096 bytes (refused before it
+  is decoded), a password over 1024 bytes — is a 401 at once, without any check or wait.
 - A login that passed is remembered: at most 64, the oldest forgotten first, under an HMAC of the
   name and password — another spelling of the same header is the same login, and no key holds the
   password or the header.
@@ -284,14 +285,35 @@ def test_the_names_are_case_sensitive(login_app, checks):
 
 
 @pytest.mark.parametrize('header', ['Bearer abc', 'Basic !!!!', 'Basic a2lt', 'Digest kim',
-                                    'Basic ' + base64.b64encode(b'kim:\xff').decode('ascii')])
-def test_a_header_that_is_not_basic_credentials_is_401_after_the_wait_without_a_check(login_app, checks,
-                                                                                     pauses, header):
-    with TestClient(login_app) as client:
+                                    'Basic ' + base64.b64encode(b'kim:\xff').decode('ascii'),
+                                    basic('kim', 'p' * 1025)['Authorization'],     # password over 1024 bytes
+                                    basic('n' * 3100, PASSWORD)['Authorization'],  # header over 4096 bytes
+                                    'Basic ' + 'A' * 5000],
+                         ids=['bearer', 'bad base64', 'no colon', 'digest', 'not utf-8', 'long password',
+                              'long header', 'long junk'])
+def test_a_header_that_is_not_basic_credentials_is_401_at_once_without_a_check(login_app, checks, pauses,
+                                                                             caplog, header):
+    """Changed on purpose: such a header guesses no password, so it gets no failure wait (the
+    wait was 1 s, and made a cheap header hold a connection for a second)."""
+    with caplog.at_level(logging.INFO, logger=AUDIT), TestClient(login_app) as client:
         response = client.get('/', headers={'Authorization': header})
     assert (response.status_code, response.json()) == (401, UNAUTHORIZED)
+    assert response.headers['www-authenticate'] == CHALLENGE
     assert checks == []
-    assert pauses == [app_module.FAILED_LOGIN_DELAY_S]
+    assert pauses == []
+    assert audit_lines(caplog) == []
+
+
+def test_a_long_header_is_refused_before_any_work(login_app, checks, pauses, monkeypatch):
+    def no_work(*args, **kwargs):
+        raise AssertionError('no decoding or HMAC for a header over the bound')
+
+    monkeypatch.setattr(access.base64, 'b64decode', no_work)
+    monkeypatch.setattr(app_module.hmac, 'new', no_work)
+    with TestClient(login_app) as client:
+        response = client.get('/', headers={'Authorization': 'Basic ' + 'A' * 5000})
+    assert response.status_code == 401
+    assert checks == [] and pauses == []
 
 
 def test_the_failure_wait_really_waits(monkeypatch):

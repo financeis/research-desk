@@ -38,7 +38,9 @@ browsers give up on their requests; at most ``LOGIN_WAITING`` (16) more checks w
 and a request beyond that is 503 ``{"detail": "로그인 확인이 밀려 있습니다. 잠시 뒤 다시 시도해
 주세요."}`` (``Retry-After: 1``) at once, without a check. The threads stop when the app stops. An
 unknown name is checked against a random hash, so it costs the same; a wrong one waits
-``FAILED_LOGIN_DELAY_S`` before its 401. A name and password that passed are remembered (at most ``LOGIN_CACHE_SIZE``, 64,
+``FAILED_LOGIN_DELAY_S`` before its 401. A header that is not Basic credentials (another scheme,
+bad base64, no colon, over 4096 bytes, a password over 1024 bytes — ``access.basic_credentials``)
+is a 401 at once, without any check or wait: it guesses no password. A name and password that passed are remembered (at most ``LOGIN_CACHE_SIZE``, 64,
 the oldest forgotten first) under an HMAC of ``이름\\0비밀번호`` with a secret made for this process,
 never under the header itself. Each request other than GET / HEAD / OPTIONS of a logged-in user
 leaves one line ``웹 쓰기 요청: <이름> <메서드> <경로>`` on the ``research_desk.web.audit`` logger; a
@@ -319,8 +321,7 @@ class BasicLogin:
             return None   # a browser's first request: no wait, it asks the user next
         credentials = access.basic_credentials(header)
         if credentials is None:
-            await _pause_after_failure(self.failure_delay)
-            return None
+            return None   # no credentials (or too long to read): no password guessed, so no wait
         name, password = credentials
         key = hmac.new(self._secret, f'{name}\0{password}'.encode('utf-8'), hashlib.sha256).digest()
         if key in self._passed:

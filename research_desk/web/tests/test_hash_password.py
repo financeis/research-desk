@@ -4,8 +4,9 @@
   not a terminal it is read as two lines after a warning on stderr.
 - Success: stdout is exactly one line ``<이름>:<해시>``, which ``WEB_AUTH_USERS`` accepts and whose
   hash verifies the password; stderr says how to put several in one ``WEB_AUTH_USERS=`` line; 0.
-- A password shorter than 12 characters (asked once), two that differ, or nothing to read: one
-  line on stderr, nothing on stdout, 1. A name outside ``[A-Za-z0-9._-]{1,32}``: usage error 2.
+- A password shorter than 12 characters or longer than 1024 bytes in UTF-8 (asked once; the
+  login reads no longer one), two that differ, or nothing to read: one line on stderr, nothing on
+  stdout, 1. A name outside ``[A-Za-z0-9._-]{1,32}``: usage error 2.
 - It reads no ``.env`` and starts no server; in a fresh process it ends without importing FastAPI,
   uvicorn or the app. That process runs the real command, which is safe here: it returns before
   ``load_env()`` and touches neither a file nor the network.
@@ -103,6 +104,23 @@ def test_a_short_password_is_refused_before_it_is_asked_again(typed, capsys):
     assert main(['web', '--hash-password', 'kim']) == 1
     assert capsys.readouterr() == ('', '비밀번호는 12자 이상이어야 합니다. 아무것도 만들지 않았습니다.\n')
     assert typed.asked == ['비밀번호: ']
+
+
+@pytest.mark.parametrize('password', ['p' * 1025, '비밀번호' * 86], ids=['1025 ascii bytes', '1032 hangul bytes'])
+def test_a_password_over_1024_bytes_is_refused_before_it_is_asked_again(typed, capsys, password):
+    """The login reads no password over 1024 bytes, so such an entry could never log in."""
+    typed.answers.extend([password, password])
+    assert main(['web', '--hash-password', 'kim']) == 1
+    assert capsys.readouterr() == ('', '비밀번호는 UTF-8로 1024바이트 이하여야 합니다(한글은 한 글자에 3바이트). '
+                                       '아무것도 만들지 않았습니다.\n')
+    assert typed.asked == ['비밀번호: ']
+
+
+def test_1024_bytes_are_allowed(typed, capsys):
+    password = '가' * 340 + 'pppp'   # 1024 bytes
+    typed.answers.extend([password, password])
+    assert main(['web', '--hash-password', 'kim']) == 0
+    assert access.verify(password, entry_of(capsys.readouterr().out)[1])
 
 
 def test_twelve_characters_are_enough(typed, capsys):

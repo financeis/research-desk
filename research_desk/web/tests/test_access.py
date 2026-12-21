@@ -5,7 +5,8 @@
 - ``parse_users``: unset, empty or blank is no users; every item is checked and the first bad one
   (empty, not ``이름:해시``, a bad name, a plain text password, a bad hash, other parameters, a name
   given twice) is refused with its position, never its hash;
-- ``basic_credentials``: the scheme in any case, UTF-8, the first colon splits; anything else None.
+- ``basic_credentials``: the scheme in any case, UTF-8, the first colon splits; anything else None,
+  and so is a header over 4096 bytes (before it is decoded) or a password over 1024 UTF-8 bytes.
 """
 from __future__ import annotations
 
@@ -146,6 +147,37 @@ def test_basic_credentials(header, expected):
 ])
 def test_anything_else_is_not_credentials(header):
     assert access.basic_credentials(header) is None
+
+
+def test_the_bounds():
+    assert (access.MAX_AUTHORIZATION_BYTES, access.MAX_PASSWORD_BYTES) == (4096, 1024)
+
+
+@pytest.mark.parametrize('password', ['p' * 1024, '가' * 341, 'p' * 1021 + '가'],
+                         ids=['1024 ascii', '341 hangul', '1021 ascii + hangul'])
+def test_a_password_of_up_to_1024_utf8_bytes_is_read(password):
+    assert access.basic_credentials(basic(f'kim:{password}')) == ('kim', password)
+
+
+@pytest.mark.parametrize('password', ['p' * 1025, '가' * 342, 'p' * 1022 + '가'],
+                         ids=['1025 ascii', '342 hangul', '1022 ascii + hangul'])
+def test_a_password_over_1024_utf8_bytes_is_not_credentials(password):
+    assert access.basic_credentials(basic(f'kim:{password}')) is None
+
+
+def test_a_header_over_4096_bytes_is_refused_before_it_is_decoded(monkeypatch):
+    fits = basic('n' * 2900 + ':pw')
+    assert len(fits) <= 4096 and access.basic_credentials(fits) == ('n' * 2900, 'pw')
+    too_long = basic('n' * 3100 + ':pw')
+    assert len(too_long) > 4096
+
+    def no_decoding(*args, **kwargs):
+        raise AssertionError('a header over the bound must not be decoded')
+
+    monkeypatch.setattr(access.base64, 'b64decode', no_decoding)
+    assert access.basic_credentials(too_long) is None
+    assert access.basic_credentials('Basic ' + 'A' * 5000) is None
+    assert access.basic_credentials(' ' * 4097) is None
 
 
 # ── origins ──────────────────────────────────────────────────────────────────

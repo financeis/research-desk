@@ -29,7 +29,7 @@
 | `python -m research_desk tag reset-worker --worker-id W` | 그 작업자의 `processing` 행을 `pending`으로 되돌림 |
 | `python -m research_desk tag requeue <조건…> [--apply]` | 이미 분류된 `auto`·`review_needed` 행 가운데 조건에 맞는 것을 `pending`으로 되돌림(다시 분류는 평소 백필). 조건 `--unreadable`, `--publisher-not-in-dictionary`, `--publisher-filename-mismatch`, `--publisher-type-mismatch`, `--krx-unmatched` 중 하나 이상. 기본은 미리 보기(아무것도 쓰지 않음), `--apply`면 백업 CSV를 먼저 쓰고 한 트랜잭션으로 되돌림. AI를 부르지 않는다. 아래 "다시 분류 대기" |
 | `python -m research_desk web [--view reports\|market\|review]` | 웹앱을 `http://127.0.0.1:8520/?view=<view>`에서 실행(Ctrl+C로 종료) |
-| `python -m research_desk web --hash-password <이름>` | 서버를 켜지 않고 로그인 항목 `<이름>:<해시>` 한 줄을 만든다. 비밀번호(12자 이상)를 화면에 보이지 않게 두 번 묻는다 — PowerShell 창에서 돌린다(Git Bash 같은 터미널이 아닌 창에서는 입력이 보일 수 있다고 경고하고 한 줄씩 읽는다). 나온 줄을 `.env`의 `WEB_AUTH_USERS`에 넣는다(여러 명은 쉼표로 한 줄에) |
+| `python -m research_desk web --hash-password <이름>` | 서버를 켜지 않고 로그인 항목 `<이름>:<해시>` 한 줄을 만든다. 비밀번호(12자 이상, UTF-8로 1024바이트 이하 — 한글은 한 글자에 3바이트)를 화면에 보이지 않게 두 번 묻는다 — PowerShell 창에서 돌린다(Git Bash 같은 터미널이 아닌 창에서는 입력이 보일 수 있다고 경고하고 한 줄씩 읽는다). 나온 줄을 `.env`의 `WEB_AUTH_USERS`에 넣는다(여러 명은 쉼표로 한 줄에) |
 | `python -m research_desk stocks set-version --as-of YYYY-MM-DD` | 종목표 버전 정보 파일 갱신 |
 | `python -m research_desk prices update` | 종목표 전 종목의 주가를 KIS에서 받아 주가 스냅샷·수정 종가 이력·실행 기록을 갱신(아래 "매일 주가·수급 갱신"). `--codes 005930,080220`은 그 종목만 받아 계산 결과를 출력하고 아무것도 저장하지 않는 확인용 |
 | `python -m research_desk flows update` | 종목표 전 종목의 투자자별 일별 순매수를 KIS에서 받아 수급 원자료를 채우고 기준 거래일의 250거래일 순위를 매김(아래 "매일 주가·수급 갱신"). `--codes 005930,080220`은 그 종목만 250거래일치를 받아 이 PC에서 순위를 계산해 출력하고 아무것도 저장하지 않는 확인용 |

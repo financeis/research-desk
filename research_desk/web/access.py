@@ -13,7 +13,10 @@ Standard library only, and no FastAPI: the ``web`` command reads this before it 
 - ``parse_users(raw)`` reads the whole ``WEB_AUTH_USERS`` value at start-up and refuses the first
   bad item with a Korean reason that names its position, never its hash.
 - ``basic_credentials(header)``: the ``(name, password)`` of an ``Authorization: Basic …`` header
-  (UTF-8, as the challenge asks), or None when it is not one.
+  (UTF-8, as the challenge asks), or None when it is not one — and when the header is over
+  ``MAX_AUTHORIZATION_BYTES`` (4096, refused before it is decoded) or the password over
+  ``MAX_PASSWORD_BYTES`` (1024 in UTF-8, refused before any HMAC or scrypt). ``web
+  --hash-password`` refuses such a password too, so every entry can log in.
 - ``origin_key(text)``: an origin ``scheme://host[:port]`` as ``(scheme, host, port)`` — scheme and
   host in lower case, the default port (http 80, https 443) filled in, an IPv6 host without its
   brackets — or None when it is not one (another scheme, a path, a query, a user, ``null``). Both
@@ -40,6 +43,8 @@ KEY_BYTES = 32
 SALT_BYTES = 16
 SCRYPT_MAXMEM = 64 * 1024 * 1024
 MIN_PASSWORD_CHARS = 12
+MAX_PASSWORD_BYTES = 1024          # UTF-8; a longer one is never hashed nor checked
+MAX_AUTHORIZATION_BYTES = 4096     # an Authorization header longer than this is not read at all
 
 NAME_PATTERN = re.compile(r'[A-Za-z0-9._-]{1,32}')
 HASH_PATTERN = re.compile(r'scrypt\.([0-9]+)\.([0-9]+)\.([0-9]+)\.([0-9a-f]{32})\.([0-9a-f]{64})')
@@ -128,7 +133,11 @@ def parse_users(raw: Optional[str]) -> dict[str, PasswordHash]:
 
 def basic_credentials(header: str) -> Optional[tuple[str, str]]:
     """``(name, password)`` of an ``Authorization: Basic <base64>`` header, the scheme in any case
-    and the text in UTF-8; None when the header is anything else."""
+    and the text in UTF-8; None when the header is anything else, is longer than
+    ``MAX_AUTHORIZATION_BYTES`` (looked at first, before anything is decoded — a header arrives in
+    Latin-1, one character per byte) or holds a password over ``MAX_PASSWORD_BYTES`` in UTF-8."""
+    if len(header) > MAX_AUTHORIZATION_BYTES:
+        return None
     scheme, _, token = header.strip().partition(' ')
     if scheme.lower() != 'basic':
         return None
@@ -137,7 +146,7 @@ def basic_credentials(header: str) -> Optional[tuple[str, str]]:
     except (binascii.Error, ValueError):
         return None
     name, colon, password = text.partition(':')
-    if not colon:
+    if not colon or len(password.encode('utf-8')) > MAX_PASSWORD_BYTES:
         return None
     return name, password
 

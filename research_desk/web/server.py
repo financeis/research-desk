@@ -23,8 +23,8 @@ the reports feature's window, which loads FastAPI when the command runs.
 
 ``web --hash-password <이름>`` makes one login entry and serves nothing: it asks the password twice
 without showing it (``getpass``; when the input is not a terminal, it reads two lines from it
-instead, after a warning), refuses one shorter than 12 characters or two that differ (one line on
-stderr, 1), prints exactly ``<이름>:<해시>`` on stdout and how to put it in ``WEB_AUTH_USERS`` on
+instead, after a warning), refuses one shorter than 12 characters or longer than 1024 bytes in
+UTF-8 (the login reads no longer one) or two that differ (one line on stderr, 1), prints exactly ``<이름>:<해시>`` on stdout and how to put it in ``WEB_AUTH_USERS`` on
 stderr, and returns 0. A name outside ``[A-Za-z0-9._-]{1,32}`` is a usage error (2). It reads no
 ``.env`` and ends before FastAPI or uvicorn is imported (``web.access`` is standard library only).
 """
@@ -47,6 +47,7 @@ PASSWORD_PROMPT = '비밀번호: '
 AGAIN_PROMPT = '비밀번호 확인: '
 NOT_A_TERMINAL = '입력이 터미널이 아니어서 비밀번호를 입력에서 한 줄씩 읽습니다(화면에 보일 수 있습니다).'
 TOO_SHORT = '비밀번호는 {chars}자 이상이어야 합니다. 아무것도 만들지 않았습니다.'
+TOO_LONG = '비밀번호는 UTF-8로 {limit}바이트 이하여야 합니다(한글은 한 글자에 3바이트). 아무것도 만들지 않았습니다.'
 DIFFERENT = '두 비밀번호가 다릅니다. 아무것도 만들지 않았습니다. 다시 실행하세요.'
 NOT_READ = '비밀번호를 읽지 못했습니다. 아무것도 만들지 않았습니다.'
 NOT_STARTED = '웹 서버를 켜지 않았습니다. 이유: '
@@ -97,8 +98,8 @@ def _read_password(prompt: str) -> str:
 
 def make_login_entry(name: str) -> int:
     """``web --hash-password <name>``: 0 with ``<name>:<해시>`` on stdout, or 1 with one line on
-    stderr (too short, the two differ, nothing to read)."""
-    from .access import MIN_PASSWORD_CHARS, hash_password
+    stderr (too short, too long for the login to read, the two differ, nothing to read)."""
+    from .access import MAX_PASSWORD_BYTES, MIN_PASSWORD_CHARS, hash_password
 
     if sys.stdin is None or not sys.stdin.isatty():
         print(NOT_A_TERMINAL, file=sys.stderr)
@@ -106,6 +107,9 @@ def make_login_entry(name: str) -> int:
         password = _read_password(PASSWORD_PROMPT)
         if len(password) < MIN_PASSWORD_CHARS:
             print(TOO_SHORT.format(chars=MIN_PASSWORD_CHARS), file=sys.stderr)
+            return 1
+        if len(password.encode('utf-8')) > MAX_PASSWORD_BYTES:
+            print(TOO_LONG.format(limit=MAX_PASSWORD_BYTES), file=sys.stderr)
             return 1
         again = _read_password(AGAIN_PROMPT)
     except EOFError:
