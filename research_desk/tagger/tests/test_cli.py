@@ -591,6 +591,18 @@ def test_a_missing_pdf_store_value_exits_4_naming_it_and_no_secret(env, backend,
               f"PDF 보관소 설정 오류: {name} 값이 없습니다(STORAGE_REMOTE=s3이면 필요합니다)")
 
 
+@pytest.mark.parametrize("argv", TAGGING.values(), ids=TAGGING)
+def test_without_boto3_a_store_that_is_on_exits_4_before_the_db(env, backend, capsys, monkeypatch,
+                                                                argv):
+    from research_desk.core.tests.fake_s3 import remote_store, without_boto3
+    bucket = remote_store(monkeypatch)
+    without_boto3(monkeypatch)
+    assert main(argv) == 4
+    not_ready(capsys, backend,
+              "PDF 보관소 설정 오류: boto3가 설치되어 있지 않습니다(pip install -r requirements.txt)")
+    assert bucket.calls == []
+
+
 def test_a_complete_pdf_store_setting_lets_the_batch_start(env, backend, monkeypatch):
     from research_desk.core.tests.fake_s3 import remote_store
     bucket = remote_store(monkeypatch)

@@ -174,7 +174,7 @@
 
 | 명령 | 인자 | 출력 | 종료 코드 |
 |---|---|---|---|
-| `collect` | `--cutoff-days N` 또는 `--backfill-days N`(같이 못 씀), `--dry-run`, `-v/--verbose` | 로그. 설정 누락 시 stderr `Config error: Missing required env var: <이름>`, 원격 PDF 보관소 설정이 틀리면 `Config error: PDF 보관소 설정 오류: <이유>`(둘 다 1). 보관소가 켜져 있으면 새 PDF마다 행을 쓰기 전에 보관소에 올리고, 올리기가 실패한 메시지는 실패 기록이 된다 | 0 성공 / 1 전체 실패 / 2 일부 실패 |
+| `collect` | `--cutoff-days N` 또는 `--backfill-days N`(같이 못 씀), `--dry-run`, `-v/--verbose` | 로그. 설정 누락 시 stderr `Config error: Missing required env var: <이름>`, 원격 PDF 보관소 설정이 틀리면(켰는데 boto3가 없음 포함) `Config error: PDF 보관소 설정 오류: <이유>`(둘 다 1, 텔레그램에 접속하기 전). 보관소가 켜져 있으면 새 PDF마다 행을 쓰기 전에 보관소에 올리고, 올리기가 실패한 메시지는 실패 기록이 된다 | 0 성공 / 1 전체 실패 / 2 일부 실패 |
 | `tag run` | `--batch-size N`, `--model M`, `--dry-run`, `--row-ids 1,2,3`, `--max-concurrent-llm N`, `--worker-id W` | stdout에 배치 JSON 보고(아래 "분류 배치 보고", `worker_id` 포함). 원격 PDF 보관소에 닿지 못한 행은 `storage_errors`로 세고 `pending`으로 되돌린다. `--dry-run`·`--row-ids`가 아닌 실행에서 가져간 행이 모두 그렇게 실패하면 보고를 낸 뒤 stderr 한 줄 `PDF 보관소에 닿지 못해 가져간 행을 하나도 분류하지 못했습니다(모두 분류 대기로 되돌렸습니다). 보관소 접속(네트워크·권한)을 확인한 뒤 다시 실행하세요.`와 1(기다리면 풀리는 상태) | 0 / 4 준비 문제 / 1 |
 | `tag inspect` | 없음 | `{"pending", "processing", "auto", "review_needed", "verified", "oos_total", "last_24h"}` | 0 / 4 / 1 |
 | `tag escalate` | `--since ISO시각`(필수), `--model M`, `--max-concurrent-llm N` | 대상 없음 `{"escalated": 0, "since": "<받은 값>"}`, 있으면 run과 같은 보고(`worker_id` 키 없음) | 0 / 4 / 1 |
@@ -225,7 +225,7 @@
 - `verify`: `rows`, `files`, `remote_objects`(보관소 개체 수), `present`, `etag_checked`(이 PC의 파일 MD5와 ETag를 비교한 수), `size_only`(파일이 없어 크기만 본 수), `--sample`이면 `sample{requested, checked, matched, edge_cases{plus, percent, ampersand, hash, space, decomposed_hangul, largest: 행 id|null}}`. 문제 `bad_path`, `missing_remote`, `size_mismatch`(`db_size`, `remote_size`), `etag_mismatch`(`etag`, `local_md5`, `multipart`), `read_failed`, `sample_mismatch`(받은 파일의 SHA-256이 DB와 다름), `sample_failed`(받지 못함, `error`). 알림 `duplicate_path`, `remote_only`(어느 행도 가리키지 않는 보관소 개체, 예는 `{"name"}` — 앞머리를 뺀 이름), `no_db_hash`.
 - stdout이 파일 이름의 글자를 못 보여 주는 코드 페이지면 같은 JSON을 `\uXXXX`로 이스케이프해 낸다.
 - stderr: 진행 줄 `pdfs <하위 명령>: …`(5초에 한 번, 파일 이름 없음). Ctrl+C면 `중단했습니다. 그때까지의 결과를 냅니다.`, 잇단 실패로 멈추면 `올리기가 20번 잇달아 실패해 멈췄습니다. 마지막 오류: <이유>`.
-- 준비 문제(4, stdout 비움, 아무것도 읽거나 올리지 않음): `PDF 명령(pdfs <하위 명령>)을 시작하지 않았습니다. 이유: <이유>`. 이유는 이 순서로 `DB 접속 설정(SUPABASE_URL, SUPABASE_SERVICE_KEY)이 없습니다` → (`push`·`verify`만) `PDF 보관소 설정 오류: <이유>`(`tag run`과 같은 이유 문장, 꺼져 있으면 `원격 보관소가 꺼져 있습니다(STORAGE_REMOTE=s3가 아닙니다)`). boto3가 없으면 DB 행을 읽은 뒤 보관소 목록을 읽으려 할 때 같은 줄(`PDF 보관소 설정 오류: boto3가 설치되어 있지 않습니다(pip install -r requirements.txt)`)로 4.
+- 준비 문제(4, stdout 비움, 아무것도 읽거나 올리지 않음): `PDF 명령(pdfs <하위 명령>)을 시작하지 않았습니다. 이유: <이유>`. 이유는 이 순서로 `DB 접속 설정(SUPABASE_URL, SUPABASE_SERVICE_KEY)이 없습니다` → (`push`·`verify`만) `PDF 보관소 설정 오류: <이유>`(`tag run`과 같은 이유 문장, 꺼져 있으면 `원격 보관소가 꺼져 있습니다(STORAGE_REMOTE=s3가 아닙니다)`). 보관소를 켰는데 boto3가 설치되어 있지 않은 것도 이 설정 확인이 DB를 읽기 전에 찾는다(`PDF 보관소 설정 오류: boto3가 설치되어 있지 않습니다(pip install -r requirements.txt)`, `tag`·`collect`·웹도 같은 이유 문장).
 - 실행 중 오류(1, stdout 비움): `PDF 명령(pdfs <하위 명령>)을 마치지 못했습니다: <예외 이름>: <내용>` — 보관소 목록을 못 읽음(열쇠가 틀림 `InvalidAccessKeyId`·`AccessDenied` 포함), DB를 못 읽음 등. 보관소 문장에는 주소·키가 들어가지 않는다.
 
 ### 준비 문제(4)의 stderr 문구

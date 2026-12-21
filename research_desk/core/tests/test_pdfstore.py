@@ -24,7 +24,7 @@ from botocore.exceptions import EndpointConnectionError, ResponseStreamingError
 from research_desk.core import pdf, pdfstore
 from research_desk.core.pdf import FILE_MISSING, NOT_IN_STORAGE, PDFNotFound, resolve_in_storage
 from research_desk.core.pdfstore import RemoteSettings, StorageConfigError, StorageUnavailable
-from research_desk.core.tests.fake_s3 import FakeS3, client_error, md5_hex
+from research_desk.core.tests.fake_s3 import FakeS3, client_error, md5_hex, without_boto3
 
 # The real client maker, kept before the shared test setup swaps it for a refusal.
 REAL_BUILD_CLIENT = pdfstore._build_client
@@ -290,6 +290,49 @@ def test_without_boto3_the_store_is_not_ready(monkeypatch, s3):
     with pytest.raises(StorageConfigError) as exc:
         pdfstore.remote_listing()
     assert exc.value.detail == pdfstore.BOTO3_MISSING
+
+
+def test_without_boto3_a_store_that_is_on_is_a_wrong_setting_before_any_call(monkeypatch, s3,
+                                                                            storage):
+    without_boto3(monkeypatch)
+    with pytest.raises(StorageConfigError) as exc:
+        pdfstore.remote_settings()
+    assert exc.value.detail == pdfstore.BOTO3_MISSING
+    assert str(exc.value) == ("PDF 보관소 설정 오류: boto3가 설치되어 있지 않습니다"
+                              "(pip install -r requirements.txt)")
+    _write(storage / "cached.pdf", b"%PDF")
+    for call in (lambda: pdfstore.local_pdf("cached.pdf"), pdfstore.remote_listing,
+                 lambda: pdfstore.upload_pdf("cached.pdf", storage / "cached.pdf")):
+        with pytest.raises(StorageConfigError):
+            call()
+    assert s3.built == [] and s3.calls == []
+
+
+def test_without_boto3_a_store_that_is_off_is_fine(monkeypatch, storage):
+    without_boto3(monkeypatch)
+    assert pdfstore.remote_settings() is None
+    _write(storage / "a.pdf", b"%PDF")
+    assert pdfstore.local_pdf("a.pdf") == (storage / "a.pdf").resolve()
+
+
+def test_the_settings_check_imports_no_boto3(tmp_path):
+    """``find_spec`` finds boto3 without importing it: a command checks its settings and still
+    has not loaded boto3 or botocore."""
+    import os
+    import subprocess
+    import sys
+
+    env = {**os.environ, "STORAGE_REMOTE": "s3", "STORAGE_S3_ENDPOINT": ENDPOINT,
+           "STORAGE_S3_BUCKET": BUCKET, "STORAGE_S3_ACCESS_KEY_ID": ACCESS_KEY,
+           "STORAGE_S3_SECRET_ACCESS_KEY": SECRET_KEY}
+    code = ("import sys\n"
+            "from research_desk.core import pdfstore\n"
+            "assert pdfstore.remote_settings().bucket == 'research-pdfs'\n"
+            "print(sorted(m for m in sys.modules if m.split('.')[0] in ('boto3', 'botocore')))\n")
+    done = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[3],
+                          env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "[]"
 
 
 # ── object names ─────────────────────────────────────────────────────────────

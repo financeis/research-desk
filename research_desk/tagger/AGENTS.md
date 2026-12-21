@@ -49,7 +49,7 @@
   2. `SUPABASE_DB_URL is required`.
   3. 종목표(`KRX_CSV_PATH`, 기본은 저장소에 함께 들어 있는 종목표, 현재 폴더 기준)를 못 읽음(없음, UTF-8 아님, 머리줄 틀림, 폴더): `종목표 파일을 읽을 수 없습니다: <이유>`.
   4. 버전 정보 파일이 없거나 형식이 틀리거나 내용 지문이 다름: `종목표 파일 내용이 버전 정보와 다릅니다. 종목표를 바꿨다면 python -m research_desk stocks set-version --as-of <자료 기준일, YYYY-MM-DD>를 실행한 뒤 다시 시작하세요.`
-  5. 원격 PDF 보관소 설정(`core.pdfstore.remote_settings`): `STORAGE_REMOTE`가 비어 있으면(기본) 통과, 값이 틀리거나 켰는데 필요한 값이 없으면 `PDF 보관소 설정 오류: <이유>`(이유에는 변수 이름만, 값은 넣지 않는다). 값만 보고 보관소에 접속하지 않는다.
+  5. 원격 PDF 보관소 설정(`core.pdfstore.remote_settings`): `STORAGE_REMOTE`가 비어 있으면(기본) 통과, 값이 틀리거나 켰는데 필요한 값이 없으면 `PDF 보관소 설정 오류: <이유>`(이유에는 변수 이름만, 값은 넣지 않는다). 켰는데 boto3·botocore가 설치되어 있지 않아도 여기서 `PDF 보관소 설정 오류: boto3가 설치되어 있지 않습니다(pip install -r requirements.txt)`다(불러오지 않고 찾기만 한다). 값만 보고 보관소에 접속하지 않는다.
 - `inspect`·`reset-worker`는 `SUPABASE_DB_URL`만 본다(모델 키·codex·종목표를 읽지 않는다).
 - `requeue`는 조건 옵션이 하나도 없으면 `.env`를 읽기도 전에 argparse 사용법 오류 2로 끝난다(`대상 조건을 하나 이상 고르세요: --unreadable, --publisher-not-in-dictionary, --publisher-filename-mismatch, --publisher-type-mismatch, --krx-unmatched`). 그다음 확인은 모두 DB에 닿기 전이고, 실패하면 stderr 한 줄·stdout 비움이다. 1~3과 4의 프로세스 목록을 못 읽음은 준비 문제라 4, 4의 작업이 돌고 있음은 그 작업이 끝나거나 꺼지면 풀리는 상태라 1이다(`peers build`가 분류 중일 때 1인 것과 같은 규칙, `requeue.RequeueJobsRunning`).
   1. `SUPABASE_DB_URL is required`.

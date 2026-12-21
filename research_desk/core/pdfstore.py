@@ -39,6 +39,7 @@ import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Callable, Iterator, Optional, Union
 from urllib.parse import urlsplit
@@ -159,9 +160,11 @@ def remote_settings() -> Optional[RemoteSettings]:
     """The remote store settings; None when ``STORAGE_REMOTE`` is unset or empty (local only).
 
     StorageConfigError when ``STORAGE_REMOTE`` is something other than ``s3`` (any case), or it is
-    ``s3`` and a value is missing or malformed. Values are read with surrounding spaces removed;
-    empty ``STORAGE_S3_REGION`` / ``STORAGE_S3_PREFIX`` mean their defaults (``auto``, ``pdf/``).
-    Read at every call: nothing is kept between calls.
+    ``s3`` and a value is missing or malformed, or boto3 / botocore is not installed
+    (``BOTO3_MISSING``: found with ``find_spec``, which imports nothing, so every command's
+    start-up check sees it before it does anything). Values are read with surrounding spaces
+    removed; empty ``STORAGE_S3_REGION`` / ``STORAGE_S3_PREFIX`` mean their defaults (``auto``,
+    ``pdf/``). Read at every call: nothing is kept between calls.
     """
     mode = _value("STORAGE_REMOTE").lower()
     if not mode:
@@ -179,7 +182,7 @@ def remote_settings() -> Optional[RemoteSettings]:
     region = _value("STORAGE_S3_REGION") or DEFAULT_REGION
     if not _REGION_RE.fullmatch(region):
         raise StorageConfigError(REGION_INVALID)
-    return RemoteSettings(
+    remote = RemoteSettings(
         endpoint=_check_endpoint(values["STORAGE_S3_ENDPOINT"]),
         bucket=bucket,
         access_key_id=values["STORAGE_S3_ACCESS_KEY_ID"],
@@ -187,6 +190,14 @@ def remote_settings() -> Optional[RemoteSettings]:
         region=region,
         prefix=_check_prefix(_value("STORAGE_S3_PREFIX") or DEFAULT_PREFIX),
     )
+    if not _boto3_installed():
+        raise StorageConfigError(BOTO3_MISSING)
+    return remote
+
+
+def _boto3_installed() -> bool:
+    """Whether boto3 and botocore can be imported, found without importing them."""
+    return all(find_spec(name) is not None for name in ("boto3", "botocore"))
 
 
 def _check_endpoint(raw: str) -> str:

@@ -1025,6 +1025,18 @@ def test_unreadable_with_a_wrong_pdf_store_setting_exits_4_before_the_db(env, ta
     assert table.events == [] and processes.calls == 0
 
 
+def test_unreadable_without_boto3_exits_4_before_the_db(env, table, processes, capsys, monkeypatch):
+    from research_desk.core.tests.fake_s3 import remote_store, without_boto3
+    bucket = remote_store(monkeypatch)
+    without_boto3(monkeypatch)
+    code, out, err = requeue_cmd(capsys, "--unreadable", "--apply")
+    assert (code, out) == (4, "")
+    assert one_line(err) == ("PDF 보관소 설정 오류: boto3가 설치되어 있지 않습니다"
+                             "(pip install -r requirements.txt)")
+    assert table.events == [] and processes.calls == 0
+    assert bucket.calls == []
+
+
 def test_the_pdf_store_check_is_only_for_unreadable(env, table, capsys):
     env.setenv("STORAGE_REMOTE", "on")
     code, out, err = requeue_cmd(capsys, "--krx-unmatched")

@@ -20,7 +20,8 @@ from research_desk.cli import main
 from research_desk.collector import archive
 from research_desk.core import db as core_db
 from research_desk.core import pdfstore
-from research_desk.core.tests.fake_s3 import REMOTE_SECRETS, client_error, md5_hex, remote_store
+from research_desk.core.tests.fake_s3 import (REMOTE_SECRETS, client_error, md5_hex, remote_store,
+                                              without_boto3)
 
 COLUMNS = ['id', 'file_path', 'file_size_bytes', 'file_hash_sha256']
 DB_REASON = 'DB 접속 설정(SUPABASE_URL, SUPABASE_SERVICE_KEY)이 없습니다'
@@ -513,6 +514,29 @@ def test_without_boto3_push_and_verify_are_not_ready(command, capsys, reports, s
         f'PDF 명령(pdfs {command})을 시작하지 않았습니다. 이유: PDF 보관소 설정 오류: '
         'boto3가 설치되어 있지 않습니다(pip install -r requirements.txt)')
     assert bucket.calls == []
+
+
+@pytest.mark.parametrize('command', ['push', 'verify'])
+def test_without_boto3_installed_push_and_verify_read_nothing(command, capsys, reports, storage,
+                                                              bucket, monkeypatch):
+    """boto3 not installed is a setting problem found before the DB is read (exit 4 = did
+    nothing): no DB client, no query, no bucket call."""
+    add(reports, storage, 1, '1_a.pdf')
+    without_boto3(monkeypatch)
+    code, report, err = run(capsys, command)
+    assert (code, report) == (4, None)
+    assert err == (f'PDF 명령(pdfs {command})을 시작하지 않았습니다. 이유: PDF 보관소 설정 오류: '
+                   'boto3가 설치되어 있지 않습니다(pip install -r requirements.txt)\n')
+    assert reports.made == [] and reports.queries == []
+    assert bucket.calls == []
+
+
+def test_without_boto3_installed_audit_still_runs(capsys, reports, storage, monkeypatch):
+    remote_store(monkeypatch)
+    without_boto3(monkeypatch)
+    add(reports, storage, 1, '1_a.pdf')
+    code, report, _ = run(capsys, 'audit')
+    assert code == 0 and report['present'] == 1
 
 
 def test_push_accounts_for_every_file(capsys, reports, storage, bucket):

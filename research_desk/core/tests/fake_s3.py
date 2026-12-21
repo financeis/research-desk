@@ -56,6 +56,19 @@ def remote_store(monkeypatch, **overrides) -> "FakeS3":
     return fake
 
 
+def without_boto3(monkeypatch) -> None:
+    """As if boto3 and botocore were not installed: the up-front check of ``core.pdfstore``
+    (``find_spec``, which imports nothing) finds neither."""
+    from research_desk.core import pdfstore
+
+    real = pdfstore.find_spec
+
+    def find_spec(name, *args):
+        return None if name.split(".")[0] in ("boto3", "botocore") else real(name, *args)
+
+    monkeypatch.setattr(pdfstore, "find_spec", find_spec)
+
+
 def client_error(code: str, status: int, operation: str) -> ClientError:
     return ClientError({"Error": {"Code": code, "Message": f"{code} (fake)"},
                         "ResponseMetadata": {"HTTPStatusCode": status}}, operation)

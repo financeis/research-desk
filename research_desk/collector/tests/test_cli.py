@@ -463,6 +463,25 @@ def test_collect_wrong_pdf_store_setting_prints_config_error_and_exits_1(
     assert wired['logging'] == []
 
 
+def test_collect_without_boto3_prints_config_error_and_exits_1_before_telegram(
+    required_env, wired, fake_storage, capsys, monkeypatch
+):
+    from research_desk.core.tests.fake_s3 import remote_store, without_boto3
+    bucket = remote_store(monkeypatch)
+    without_boto3(monkeypatch)
+
+    assert invoke() == 1
+
+    captured = capsys.readouterr()
+    assert captured.err == ('Config error: PDF 보관소 설정 오류: boto3가 설치되어 있지 않습니다'
+                            '(pip install -r requirements.txt)\n')
+    assert captured.out == ''
+    assert 'telegram' not in wired          # never connected
+    assert wired['logging'] == []
+    assert fake_storage.inserted == [] and fake_storage.failed_upserts == []
+    assert bucket.calls == []
+
+
 def test_collect_with_the_remote_store_on_uploads_before_each_row(
     required_env, clean_env, wired, fake_client, fake_storage, monkeypatch
 ):

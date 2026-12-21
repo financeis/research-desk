@@ -26,7 +26,7 @@
 
 - `0` 성공(받을 것이 없어도 0), `1` 전체 실패, `2` 일부 실패. `collect`는 `4`를 쓰지 않는다 — 설정 누락도 1이다(`tag`·`stocks`의 "준비 문제 4"와 다르다).
 - 필수 설정이 없거나 빈 값이면 stderr에 정확히 `Config error: Missing required env var: <이름>` 한 줄을 쓰고, stdout은 비운 채, 로그 설정·텔레그램·DB 접속 전에 1로 끝난다. 확인 순서는 `TELEGRAM_API_ID` → `TELEGRAM_API_HASH` → `TELEGRAM_CHANNEL` → `SUPABASE_URL` → `SUPABASE_SERVICE_KEY`이고, 처음 빠진 하나만 알린다.
-- 그다음 원격 PDF 보관소 설정을 본다(`core.pdfstore.remote_settings`, 값만 보고 접속하지 않는다). `STORAGE_REMOTE`가 비어 있으면 통과, 틀리면 같은 자리에서 stderr 한 줄 `Config error: PDF 보관소 설정 오류: <이유>`(이유에는 변수 이름만, 값·키는 없다)를 쓰고 1로 끝난다. 조용히 로컬만 쓰는 쪽으로 떨어지지 않는다.
+- 그다음 원격 PDF 보관소 설정을 본다(`core.pdfstore.remote_settings`, 값만 보고 접속하지 않는다). `STORAGE_REMOTE`가 비어 있으면 통과, 틀리면(켰는데 boto3가 설치되어 있지 않음 포함 — 불러오지 않고 찾기만 한다) 같은 자리에서 stderr 한 줄 `Config error: PDF 보관소 설정 오류: <이유>`(이유에는 변수 이름만, 값·키는 없다)를 쓰고 1로 끝난다. 그래서 텔레그램에서 PDF를 받은 뒤 올리기에서 실패해 `failed_attempts`를 쌓는 일이 없다. 조용히 로컬만 쓰는 쪽으로 떨어지지 않는다.
 - 숫자 설정 형식 오류(`INITIAL_CUTOFF_DAYS=thirty`, 빈 `MAX_CONCURRENT_DOWNLOADS=`, 숫자가 아닌 `TELEGRAM_API_ID`·`TELEGRAM_CHANNEL_ID`)는 지금 `ValueError`가 그대로 올라가 트레이스백과 함께 1로 끝난다. 이것을 `Config error` 문구로 바꾸는 것은 동작 변경이다.
 - 텔레그램 인증·네트워크 실패와 그 밖의 예외는 로그 `Fatal error`(트레이스백 포함) 뒤 1, Ctrl+C는 로그 `Interrupted by user` 뒤 1.
 - 2는 이번 실행에서 메시지가 하나라도 `failed_attempts`에 남은 경우다(새 메시지 실패 또는 재시도 실패). 재시도 대상이 지워졌거나 PDF가 아니어서 정리한 것은 실패로 치지 않는다.
@@ -60,7 +60,7 @@
 - 멈춤: Ctrl+C는 새 파일을 시작하지 않고, 올리던 것이 끝나길 기다린 뒤 그때까지의 JSON(`"interrupted": true`)을 내고 1. 올리기가 20번 잇달아(그 사이 성공 없이) 실패하면 같은 방식으로 멈춘다(`"stopped": "upload_failures"`, stderr 한 줄). 작업 스레드를 기다릴 때 0.5초씩 끊어 기다리는 것은 윈도우에서 Ctrl+C가 바로 먹게 하려는 것이다.
 - `verify [--sample N]`: 목록을 한 번 읽고, 행마다 있음(`missing_remote`)·크기(DB 값과, `size_mismatch`)·이 PC에 파일이 있으면 ETag가 그 MD5인지(`etag_mismatch`, 예에 `multipart`) 본다. ETag를 비교한 수는 `etag_checked`, 파일이 없어 크기만 본 수는 `size_only`. 행이 가리키지 않는 보관소 개체는 `notices.remote_only`. `--sample N`은 까다로운 이름(`+`, `%`, `&`, `#`, 빈칸, 풀어 쓴 한글 자모 — 종류마다 `id`가 가장 작은 것 하나)과 가장 큰 개체, 그리고 무작위 N개를 임시 폴더에 받아(`core.pdfstore.download_to`, 받은 뒤 바로 지움) SHA-256을 DB와 비교한다(`sample_mismatch`·`sample_failed`).
 - 출력: stdout에 JSON 하나(키는 `docs/contracts.md`의 "`pdfs` 보고"). 콘솔이 못 보여 주는 글자가 있으면 같은 JSON을 `\uXXXX`로 낸다. stderr에는 5초에 한 번 진행 줄(`pdfs <하위 명령>: …`)만 — 파일 이름을 넣지 않는다. 예(`examples`)는 종류마다 20개까지이고 행이면 `id`·`file_path`가 들어간다(이 PC 터미널에만 보인다).
-- 종료 코드: 0 문제 없음, 1 문제 있음·중단·멈춤·실행 중 오류(보관소 목록을 못 읽음 등 — stdout 비움, stderr `PDF 명령(pdfs <하위 명령>)을 마치지 못했습니다: <예외 이름>: <내용>`, 보관소 주소·키는 `core.pdfstore`가 가린다), 4 준비 문제(`PDF 명령(pdfs <하위 명령>)을 시작하지 않았습니다. 이유: <이유>` — DB 설정 없음, `push`·`verify`는 보관소 설정이 틀림·꺼져 있음·boto3 없음). `collect`와 달리 4를 쓴다. 보관소 열쇠가 틀린 것(`AccessDenied`·`InvalidAccessKeyId`)은 접속해 봐야 알 수 있어 4가 아니라 실행 중 오류 1이다.
+- 종료 코드: 0 문제 없음, 1 문제 있음·중단·멈춤·실행 중 오류(보관소 목록을 못 읽음 등 — stdout 비움, stderr `PDF 명령(pdfs <하위 명령>)을 마치지 못했습니다: <예외 이름>: <내용>`, 보관소 주소·키는 `core.pdfstore`가 가린다), 4 준비 문제(`PDF 명령(pdfs <하위 명령>)을 시작하지 않았습니다. 이유: <이유>` — DB 설정 없음, `push`·`verify`는 보관소 설정이 틀림·꺼져 있음·boto3 없음. 모두 DB를 읽기 전에 확인한다). `collect`와 달리 4를 쓴다. 보관소 열쇠가 틀린 것(`AccessDenied`·`InvalidAccessKeyId`)은 접속해 봐야 알 수 있어 4가 아니라 실행 중 오류 1이다.
 
 **어디서부터 받나**
 
