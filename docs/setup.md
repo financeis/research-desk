@@ -26,14 +26,14 @@ Design: [architecture.md](architecture.md) and the decision records in [tracking
    python -m venv .venv
    .venv\Scripts\activate            # Windows
    # source .venv/bin/activate       # Mac/Linux
-   pip install -r requirements.txt
+   pip install -r requirements.txt -c constraints.txt
    ```
 
 3. **Turn on the commit checks.** They run the test suite, so install the development
    requirements too:
 
    ```bash
-   pip install -r requirements-dev.txt
+   pip install -r requirements-dev.txt -c constraints.txt
    git config core.hooksPath .githooks
    ```
 
@@ -228,7 +228,7 @@ The new company research UI runs at **http://127.0.0.1:8520/**. It uses the
 existing Supabase reports, financial summaries, PDF files and favorites.
 
 ```powershell
-.venv/Scripts/python.exe -m pip install -r requirements-workspace.txt
+.venv/Scripts/python.exe -m pip install -r requirements-workspace.txt -c constraints.txt
 powershell -File scripts\start-workspace.ps1
 ```
 
@@ -274,8 +274,12 @@ are labeled as differing views, and missing or incompatible estimates remain
 uncompared. A new comparison narrative runs only through the explicit button
 for the selected two reports; viewing or selecting reports never starts an LLM.
 
-This is a **local, single-user application** bound to `127.0.0.1`; Supabase and
-LLM API credentials remain on the Python server.
+By default this is a **local, single-user application** bound to `127.0.0.1`; Supabase and
+LLM API credentials remain on the Python server. To let other people in, set the `WEB_*`
+settings and create login users with `python -m research_desk web --hash-password <name>`;
+without a login user the server refuses to start on anything but loopback. Moving to another
+PC, the remote PDF store and the web-only container are described in `docs/migration.md`
+and `docs/operations.md`.
 
 Each feature prepares itself on first use. If one cannot — for example without the DB settings
 (`SUPABASE_URL`, `SUPABASE_SERVICE_KEY`), with an unreadable stock list, or without the analysis
@@ -363,7 +367,7 @@ enforces these boundaries, so the tests and the commit checks fail when code cro
 Run tests:
 
 ```bash
-pip install -r requirements-dev.txt
+pip install -r requirements-dev.txt -c constraints.txt
 python -m pytest
 ```
 
