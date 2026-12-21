@@ -30,6 +30,7 @@
   - Windows에서는 `favorites.json.bak`이 이미 있으면 두 번째 옮기기가 `FileExistsError`로 실패한다. 사람이 `.bak`을 치울 때까지 두 주소가 일반 503이 된다. 이 경우를 시험하는 테스트는 없다. 손대려면 동작 변경으로 따로 다룬다.
   - 켜기·끄기는 프로세스 안 잠금 하나로 한 번에 하나만 한다. 읽고-고치고-쓰는 사이에 다른 변경을 잃지 않게 하려는 것이다. 읽기(`GET`)는 잠그지 않는다. 파일을 통째로 바꾸므로 옛 내용이나 새 내용 중 하나를 본다.
 - 종목표를 못 읽으면(파일 없음, 폴더임, UTF-8 아님, 빈 파일, 머리줄 다름) 두 주소 모두 `NotReady("기업 목록", "종목표 파일을 읽을 수 없습니다")` → 503 `기업 목록 기능을 지금 쓸 수 없습니다: 종목표 파일을 읽을 수 없습니다`. 응답에는 경로·원인을 넣지 않고, 원인은 경고 로그로만 남긴다. 이때 관심 기업 파일은 건드리지 않는다.
+- 관심 기업 파일 경로가 폴더를 가리키면(설정 `FAVORITES_PATH`든 홈 폴더의 기본 파일이든) 두 주소 모두 `NotReady("기업 목록", "관심 기업 파일 경로(FAVORITES_PATH)가 파일이 아니라 폴더를 가리킵니다")` → 503. 종목표 준비 다음, 파일을 읽거나 쓰기 전에(켜기·끄기의 404 확인보다도 먼저) 쓸 때마다 본다. 경로는 경고 로그에만 남긴다. 그 폴더를 치우면 다음 요청에 회복한다. `doctor`의 `favorites` 점검이 같은 경우를 `문제`로 보인다.
 - 종목표 지문이 버전 정보와 다르거나 버전 정보 파일이 없거나 못 읽으면, 경고 로그 한 줄만 남기고 그대로 동작한다.
 - DB·AI 설정(`SUPABASE_*`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`)이 하나도 없어도 두 주소가 동작한다.
 
@@ -38,7 +39,7 @@
 - `get_service()`가 프로세스에 하나인 `CompaniesService`를 만든다. 만들 때 아무것도 읽지 않는다. 라우터는 `Depends(get_service)`로 받는다.
 - 종목표는 첫 요청에서 준비한다: `settings.load_env()` → `settings.krx_csv_path()` → `StockList.load()` → `verify()`. 성공하면 프로세스가 끝날 때까지 들고 있다. 그래서 종목표를 바꾸면 웹앱을 다시 켜야 목록이 바뀐다. 실패하면 다음 요청에서 다시 읽으므로, 파일을 채우거나 `.env`에 `KRX_CSV_PATH`를 더하면 재시작 없이 회복한다.
 - `favorites.py`는 경로를 받아 파일 하나만 다루는 저장 부품이다. 설정도 종목표도 모른다. 종목표 확인과 잠금은 `service.py`가 한다.
-- 관심 기업 파일 경로는 `CompaniesService(favorites_path=...)`로 받는다. 주지 않으면 `default_favorites_path()` → `settings.favorites_path()`: `FAVORITES_PATH`가 있으면 그 경로(맨 앞 `~`는 홈 폴더, 상대 경로는 현재 폴더 기준), 없거나 빈 값이면 `~/.review_viewer/favorites.json`(`Path.home()` 기준 — 설정이 생기기 전과 같다). 설정은 서비스를 만들 때(첫 요청 때) 한 번 읽는다. `web` 명령이 그 전에 `.env`를 읽으므로 `.env`에 넣어도 된다. 바꾸면 웹 서버를 다시 켜야 하고, 옛 파일을 옮겨 주지 않는다.
+- 관심 기업 파일 경로는 `CompaniesService(favorites_path=...)`로 받는다. 주지 않으면 `default_favorites_path()` → `settings.favorites_path()`: `FAVORITES_PATH`가 있으면 그 경로(앞뒤 빈칸은 뺀다. 맨 앞 `~`는 홈 폴더, 상대 경로는 현재 폴더 기준), 없거나 빈 값이면 `~/.review_viewer/favorites.json`(`Path.home()` 기준 — 설정이 생기기 전과 같다). 설정은 서비스를 만들 때(첫 요청 때) 한 번 읽는다. `web` 명령이 그 전에 `.env`를 읽으므로 `.env`에 넣어도 된다. 바꾸면 웹 서버를 다시 켜야 하고, 옛 파일을 옮겨 주지 않는다.
 - 핸들러 이름(`bootstrap`, `favorite`)과 요청 본문 모델 `FavoriteBody`는 `/openapi.json` 항목을 그대로 두려고 정한 이름이다. 바꾸거나 docstring을 달지 않는다.
 
 ## 테스트
@@ -46,5 +47,5 @@
 - 실행: 저장소 루트에서 `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider research_desk/features/companies`.
 - `tests/conftest.py`의 `fake_home`(autouse)이 `USERPROFILE`과 `HOME`을 새 임시 폴더로 돌리고 `FAVORITES_PATH`를 지운다(개발 PC에 그 설정이 있어도 실제 파일에 닿지 않게). Windows의 `Path.home()`은 `USERPROFILE`을 보므로 `HOME`만 바꾸면 실제 파일에 닿는다. 서비스는 `CompaniesService(favorites_path=<임시 경로>)`로 만들어 `app.dependency_overrides[get_service]`로 끼운다.
 - 종목표는 임시 CSV와 `write_version()`으로 만든 버전 파일을 `KRX_CSV_PATH`로 준다. 첫 머리줄 칸에 따옴표 속 줄바꿈(`"종목\n코드"`)을 넣어 실제 파일 모양을 따른다.
-- 꼭 지킬 검증: 0을 채운 존재 확인과 받은 그대로 저장, 사라진 코드는 끌 수 없음(알려진 문제 고정), 깨진 파일의 `.bak` 처리, 임시 파일 → 교체 쓰기와 실패 시 옛 파일 유지, 동시 변경은 한 번에 하나, 못 읽는 종목표 각 경우의 503 고정 문장, 다음 요청에서 다시 준비, `.env`에 더한 `KRX_CSV_PATH` 반영(`env_file`), 한 번 읽은 종목표 유지, 버전 문제는 경고만, DB·AI 설정 없이 동작, 실제 홈 파일 미접촉, `FAVORITES_PATH`(없거나 빈 값 = 홈 파일, `~`, 상대 경로, 서비스를 만들 때 읽음, `.env`에서 읽힘, 넘겨준 경로가 이김).
+- 꼭 지킬 검증: 0을 채운 존재 확인과 받은 그대로 저장, 사라진 코드는 끌 수 없음(알려진 문제 고정), 깨진 파일의 `.bak` 처리, 임시 파일 → 교체 쓰기와 실패 시 옛 파일 유지, 동시 변경은 한 번에 하나, 못 읽는 종목표 각 경우의 503 고정 문장, 다음 요청에서 다시 준비, `.env`에 더한 `KRX_CSV_PATH` 반영(`env_file`), 한 번 읽은 종목표 유지, 버전 문제는 경고만, DB·AI 설정 없이 동작, 실제 홈 파일 미접촉, `FAVORITES_PATH`(없거나 빈 값 = 홈 파일, 앞뒤 빈칸 무시, `~`, 상대 경로, 서비스를 만들 때 읽음, `.env`에서 읽힘, 넘겨준 경로가 이김, 폴더면 503 고정 문장과 다음 요청의 회복).
 - 프로세스 전역 `_service`를 쓰는 테스트는 `monkeypatch.setattr(service_module, "_service", None)`으로 시작한다.

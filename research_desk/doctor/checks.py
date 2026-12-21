@@ -9,11 +9,12 @@ class name only, and the other checks still run.
 
 The web start rule is the ``web`` command's own (``research_desk.web.settings.read``, imported
 when that check runs): the only module outside ``core`` and ``domain`` this area may import
-(structure rule R12). Three small facts are copied because their areas are off limits here; a test
+(structure rule R12). Four small facts are copied because their areas are off limits here; a test
 keeps each equal to its source: the screen build path (``web.app.DEFAULT_DIST``, with the
-``assets`` folder the app mounts — 정상 exactly when the app starts and serves it), the Telegram
-session file (``collector.settings``: ``sessions/<TELEGRAM_SESSION_NAME, default samstudy>``
-plus Telethon's ``.session``), and the codex lookup (``core.llm``: ``CODEX_BIN``, else PATH).
+``assets`` folder the app mounts — 정상 exactly when the app starts and serves it), the favorites
+file (``features.companies.settings.favorites_path``), the Telegram session file
+(``collector.settings``: ``sessions/<TELEGRAM_SESSION_NAME, default samstudy>`` plus Telethon's
+``.session``), and the codex lookup (``core.llm``: ``CODEX_BIN``, else PATH).
 """
 from __future__ import annotations
 
@@ -48,6 +49,8 @@ EXIT_READY, EXIT_NOT_READY = 0, 4
 REPOSITORY = Path(__file__).resolve().parents[2]
 FRONTEND_INDEX = REPOSITORY / 'frontend' / 'dist' / 'index.html'
 FRONTEND_ASSETS = 'assets'   # the folder next to index.html that the web app mounts at /assets
+FAVORITES_SETTING = 'FAVORITES_PATH'
+FAVORITES_HOME_FILE = ('.review_viewer', 'favorites.json')   # under the home folder when unset
 SESSIONS_DIR = Path('sessions')
 DEFAULT_SESSION_NAME = 'samstudy'
 SESSION_EXTENSION = '.session'
@@ -260,6 +263,25 @@ def check_web_start(profile: str, env_file: bool) -> Outcome:
     return OK, f'web 명령이 {chosen.host}:{chosen.port}에서 켜집니다({who})'
 
 
+def favorites_path() -> Path:
+    """The favorites file the web app uses (``features.companies.settings.favorites_path``):
+    ``FAVORITES_PATH`` (spaces left out, ``~`` expanded), else ``~/.review_viewer/favorites.json``."""
+    raw = _value(FAVORITES_SETTING)
+    return Path(raw).expanduser() if raw else Path.home().joinpath(*FAVORITES_HOME_FILE)
+
+
+def check_favorites(profile: str, env_file: bool) -> Outcome:
+    path = favorites_path()   # looked at, never opened
+    where = FAVORITES_SETTING if _value(FAVORITES_SETTING) else '기본 위치'
+    if path.is_dir():
+        return PROBLEM, (f'관심 기업 파일 자리가 폴더입니다({where} {path}). 이대로면 웹앱의 기업 목록이 '
+                         f'열리지 않습니다. {FAVORITES_SETTING}에 파일 경로(예: .../favorites.json)를 넣거나 '
+                         '그 폴더를 치우세요')
+    if path.is_file():
+        return OK, f'{where} {path}: 있음'
+    return OK, f'{where} {path}: 아직 없음(관심 기업을 처음 켤 때 만듭니다)'
+
+
 def check_ai_keys(profile: str, env_file: bool) -> Outcome:
     present = [name for name in AI_KEYS if _value(name)]
     if profile == WEB:
@@ -365,6 +387,7 @@ CHECKS = (
     Check('pdf_store', 'PDF 보관소', _needs(REQUIRED, REQUIRED), check_pdf_store),
     Check('frontend', '화면 빌드', _needs(REQUIRED, REQUIRED), check_frontend),
     Check('web_start', '웹 시작 규칙', _needs(REQUIRED, REQUIRED), check_web_start),
+    Check('favorites', '관심 기업 파일', _needs(REQUIRED, REQUIRED), check_favorites),
     Check('ai_keys', 'AI 키', _needs(OPTIONAL, OPTIONAL), check_ai_keys),
     Check('telegram', '텔레그램', _needs(OPTIONAL, OFF), check_telegram),
     Check('kis', 'KIS 키', _needs(OPTIONAL, OFF), check_kis),

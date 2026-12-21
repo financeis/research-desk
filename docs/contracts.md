@@ -22,10 +22,10 @@
 → 200 `{"status": "ok"}`. 어떤 기능이 고장 나도 항상 200. 로그인이 켜져 있어도 이름·비밀번호 없이 열린다(바깥 상태 확인용 — 다른 것은 답하지 않는다). 허용 호스트 검사는 그대로 받는다.
 
 ### `GET /api/workspace` (기업 목록)
-→ `{"stocks": [{"code", "name", "sector_major", "sector_minor"}…], "favorites": ["코드"…]}`. `stocks`는 종목표 전체를 파일 순서대로, 빈 업종은 `""`. 오류: 종목표를 못 읽으면 503 기업 목록 사용 불가.
+→ `{"stocks": [{"code", "name", "sector_major", "sector_minor"}…], "favorites": ["코드"…]}`. `stocks`는 종목표 전체를 파일 순서대로, 빈 업종은 `""`. 오류: 종목표를 못 읽으면 503 기업 목록 사용 불가(이유 `종목표 파일을 읽을 수 없습니다`). 관심 기업 파일 경로(`FAVORITES_PATH`, 없으면 홈 폴더의 기본 파일)가 폴더면 같은 503(이유 `관심 기업 파일 경로(FAVORITES_PATH)가 파일이 아니라 폴더를 가리킵니다`) — 파일을 읽거나 쓰지 않는다.
 
 ### `PUT /api/favorites/{code}` 본문 `{"enabled": true|false}` (기업 목록)
-→ `{"favorites": [...]}`(바뀐 뒤 전체 목록). 켜기는 중복 없이 끝에 더하고, 끄기는 없으면 그대로. 오류: 종목표에 없는 코드 404 `종목을 찾을 수 없습니다.`(끌 때도 같다), `enabled`가 없거나 참/거짓이 아니면 422.
+→ `{"favorites": [...]}`(바뀐 뒤 전체 목록). 켜기는 중복 없이 끝에 더하고, 끄기는 없으면 그대로. 오류: 종목표에 없는 코드 404 `종목을 찾을 수 없습니다.`(끌 때도 같다), `enabled`가 없거나 참/거짓이 아니면 422. 종목표를 못 읽거나 관심 기업 파일 경로가 폴더면 위와 같은 503이 404보다 먼저다.
 
 ### `GET /api/stocks/{code}/reports` (리포트)
 → `{"stock": {"code", "name", "sector_major", "sector_minor"}, "reports": [리포트 공개 모양…]}`. 그 코드를 `stock_codes`에 담은 분석 대상 행 중 `published_at ≥ 2000-01-01`, `published_at` 내림차순 → `id` 내림차순. 오류: 종목표에 없는 종목 404 `종목을 찾을 수 없습니다.`
@@ -245,6 +245,7 @@
 | `pdf_store` | PDF 보관소 | 필수 | 필수 | `STORAGE_BASE_DIR`가 있는 폴더인지. 원격 보관소가 켜져 있으면 설정이 맞는지와 버킷 확인 요청(`head_bucket`) 한 번(한 번만 시도, 5초) — 빈 버킷도 정상 |
 | `frontend` | 화면 빌드 | 필수 | 필수 | `frontend/dist/index.html`(파일)과 `frontend/dist/assets`(폴더)가 둘 다 있는지 — 웹 서버가 켜지고 화면을 내주는 데 둘 다 필요하다(`assets`가 없으면 `web`이 켜지다 멈춘다) |
 | `web_start` | 웹 시작 규칙 | 필수 | 필수 | `web` 명령과 같은 규칙으로 서버가 켜질지(로그인 없이 바깥에 열리면 `문제`, 이유는 `web`의 문구 그대로) |
+| `favorites` | 관심 기업 파일 | 필수 | 필수 | 웹앱과 같은 규칙으로 정한 관심 기업 파일 자리(`FAVORITES_PATH`, 앞뒤 빈칸 무시, 없으면 홈 폴더의 `.review_viewer/favorites.json`)가 폴더면 `문제`(기업 목록이 503이 된다). 파일이 있거나 아직 없으면 정상(열지 않는다) |
 | `ai_keys` | AI 키 | 선택 | 선택 | `OPENAI_API_KEY`·`ANTHROPIC_API_KEY` 중 있는 것. web은 분석 모델(`LLM_MODEL_PHASE2`)이 `codex:`이거나 그 모델의 키가 없으면 `문제` |
 | `telegram` | 텔레그램 | 선택 | - | `TELEGRAM_API_ID`(숫자)·`TELEGRAM_API_HASH`·`TELEGRAM_CHANNEL`과 세션 파일 `sessions/<TELEGRAM_SESSION_NAME, 기본 samstudy>.session`이 있는지(열지 않는다) |
 | `kis` | KIS 키 | 선택 | - | `KIS_APP_KEY`·`KIS_APP_SECRET`이 있는지(`KIS_TOKEN_CACHE`가 없으면 알림 한마디) |

@@ -400,6 +400,46 @@ def test_the_favorites_path_setting_comes_from_the_env_file(env_file, fake_home,
     assert default_favorites_path() == target
 
 
+def test_spaces_around_the_favorites_path_setting_are_left_out(fake_home, monkeypatch):
+    monkeypatch.setenv("FAVORITES_PATH", "  ~/desk/favorites.json \t")
+    assert companies_settings.favorites_path() == fake_home / "desk" / "favorites.json"
+    monkeypatch.setenv("FAVORITES_PATH", " data/favorites.json ")
+    assert companies_settings.favorites_path() == Path("data") / "favorites.json"
+
+
+FAVORITES_FOLDER = {"detail": "기업 목록 기능을 지금 쓸 수 없습니다: "
+                              "관심 기업 파일 경로(FAVORITES_PATH)가 파일이 아니라 폴더를 가리킵니다"}
+
+
+@pytest.mark.parametrize("setting", [True, False], ids=["FAVORITES_PATH", "the home file"])
+def test_a_favorites_path_that_is_a_folder_makes_the_feature_not_ready(fake_home, stock_csv, tmp_path,
+                                                                        monkeypatch, caplog, setting):
+    """Not a 503 from a write error: the feature's own fixed reason, before anything is read or
+    written, and the next request tries again (no restart)."""
+    if setting:
+        folder = tmp_path / "volume"
+        monkeypatch.setenv("FAVORITES_PATH", f" {folder} ")
+    else:
+        folder = fake_home / ".review_viewer" / "favorites.json"
+    folder.mkdir(parents=True)
+    service = CompaniesService()
+    with TestClient(build_app(service)) as client:
+        with caplog.at_level(logging.WARNING, logger=LOGGER):
+            answers = [client.get("/api/workspace"), put(client, "005930", True), put(client, "999999", True)]
+        for response in answers:
+            assert response.status_code == 503 and response.json() == FAVORITES_FOLDER
+        assert list(folder.iterdir()) == []   # no temp file, no .bak inside it
+        assert any(str(folder) in r.getMessage() for r in caplog.records if r.name == LOGGER)
+        with pytest.raises(NotReady) as caught:
+            service.bootstrap()
+        assert (caught.value.area, caught.value.reason) == (
+            "기업 목록", "관심 기업 파일 경로(FAVORITES_PATH)가 파일이 아니라 폴더를 가리킵니다")
+        folder.rmdir()
+        assert client.get("/api/workspace").json() == {"stocks": CATALOG, "favorites": []}
+        assert put(client, "005930", True).json() == {"favorites": ["005930"]}
+    assert saved(folder) == {"stocks": ["005930"]}
+
+
 def test_an_injected_favorites_path_wins_over_the_setting(fake_home, favorites_path, tmp_path, monkeypatch):
     monkeypatch.setenv("FAVORITES_PATH", str(tmp_path / "setting.json"))
     assert CompaniesService(favorites_path=favorites_path).favorites_path == favorites_path

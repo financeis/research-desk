@@ -1,8 +1,8 @@
 """Test setup for ``doctor``: no real setting, file, network or process is ever reached.
 
-- ``clean_env`` (autouse): every variable a check reads is deleted, the current folder is a temp
-  folder (so ``./reports``, ``sessions/`` and the default stock list path never reach the real
-  ones), the screen build path and the repository folder point into it, and every way out is a
+- ``clean_env`` (autouse): every variable a check reads is deleted, the current folder and the home
+  folder are temp folders (so ``./reports``, ``sessions/``, the default stock list path and the
+  default favorites file never reach the real ones), the screen build path and the repository folder point into it, and every way out is a
   refusing fake that records the attempt: the REST check, the catalog read, the bucket probe,
   ``git`` and the PATH lookup. A test opts in by replacing the fake it needs.
 - ``healthy``: every check of the ``full`` profile set up to pass, with the fake secret values of
@@ -74,6 +74,11 @@ class Way:
 def clean_env(monkeypatch, tmp_path):
     for name in ENV:
         monkeypatch.delenv(name, raising=False)
+    home = tmp_path / 'home'   # Path.home(): the default favorites file is never the real one
+    home.mkdir()
+    monkeypatch.setenv('USERPROFILE', str(home))   # Windows
+    monkeypatch.setenv('HOME', str(home))          # elsewhere
+    assert Path.home() == home
     monkeypatch.chdir(tmp_path)
     repository = tmp_path / 'repo'
     repository.mkdir()

@@ -70,7 +70,7 @@ def test_the_web_profile_skips_what_a_web_server_does_not_need(healthy, monkeypa
         assert statuses[key] == (checks.OFF, SKIPPED)
         assert by_key(result)[key].detail == 'web 프로필에서는 보지 않습니다'
     assert {key for key, (need, status) in statuses.items() if need == REQUIRED} == {
-        'settings', 'db_rest', 'stock_list', 'pdf_store', 'frontend', 'web_start'}
+        'settings', 'db_rest', 'stock_list', 'pdf_store', 'frontend', 'web_start', 'favorites'}
     assert statuses['ai_keys'] == (OPTIONAL, OK)
     assert result.exit_code == 0
     assert healthy.catalog.calls == [] and healthy.git.calls == []
@@ -80,11 +80,13 @@ def test_the_web_profile_skips_what_a_web_server_does_not_need(healthy, monkeypa
 def test_required_and_optional_follow_the_profile_table(profile):
     expected = {
         'full': {'settings': REQUIRED, 'db_rest': REQUIRED, 'db_direct': REQUIRED, 'stock_list': REQUIRED,
-                 'pdf_store': REQUIRED, 'frontend': REQUIRED, 'web_start': REQUIRED, 'ai_keys': OPTIONAL,
-                 'telegram': OPTIONAL, 'kis': OPTIONAL, 'codex': OPTIONAL, 'git_hooks': OPTIONAL},
+                 'pdf_store': REQUIRED, 'frontend': REQUIRED, 'web_start': REQUIRED, 'favorites': REQUIRED,
+                 'ai_keys': OPTIONAL, 'telegram': OPTIONAL, 'kis': OPTIONAL, 'codex': OPTIONAL,
+                 'git_hooks': OPTIONAL},
         'web': {'settings': REQUIRED, 'db_rest': REQUIRED, 'db_direct': checks.OFF, 'stock_list': REQUIRED,
-                'pdf_store': REQUIRED, 'frontend': REQUIRED, 'web_start': REQUIRED, 'ai_keys': OPTIONAL,
-                'telegram': checks.OFF, 'kis': checks.OFF, 'codex': checks.OFF, 'git_hooks': checks.OFF},
+                'pdf_store': REQUIRED, 'frontend': REQUIRED, 'web_start': REQUIRED, 'favorites': REQUIRED,
+                'ai_keys': OPTIONAL, 'telegram': checks.OFF, 'kis': checks.OFF, 'codex': checks.OFF,
+                'git_hooks': checks.OFF},
     }[profile]
     assert {c.key: c.needs[profile] for c in checks.CHECKS} == expected
 
@@ -461,6 +463,40 @@ def test_a_broken_login_entry_or_port_stops_the_web(healthy, monkeypatch):
     result = one('web_start')
     assert result.status == PROBLEM and result.detail.startswith('WEB_PORT가 1~65535의 정수가 아니라서')
     assert 'eighty' not in result.detail
+
+
+# ── the favorites file ───────────────────────────────────────────────────────
+
+def test_the_favorites_file_may_be_there_or_not_yet(healthy, monkeypatch, tmp_path):
+    home_file = Path.home() / '.review_viewer' / 'favorites.json'   # conftest's temp home folder
+    assert str(tmp_path) in str(home_file)
+    assert one('favorites').detail == f'기본 위치 {home_file}: 아직 없음(관심 기업을 처음 켤 때 만듭니다)'
+    home_file.parent.mkdir(parents=True)
+    home_file.write_text('{"stocks": []}', encoding='utf-8')
+    assert one('favorites').detail == f'기본 위치 {home_file}: 있음'
+    monkeypatch.setenv('FAVORITES_PATH', f'  {tmp_path / "volume" / "favorites.json"}  ')
+    result = one('favorites', 'web')
+    assert result.status == OK
+    assert result.detail == (f'FAVORITES_PATH {tmp_path / "volume" / "favorites.json"}: '
+                             '아직 없음(관심 기업을 처음 켤 때 만듭니다)')
+
+
+@pytest.mark.parametrize('setting', [True, False], ids=['FAVORITES_PATH', 'the home file'])
+def test_a_favorites_path_that_is_a_folder_is_a_problem(healthy, monkeypatch, tmp_path, setting):
+    if setting:
+        folder = tmp_path / 'volume'
+        monkeypatch.setenv('FAVORITES_PATH', f' {folder} ')
+    else:
+        folder = Path.home() / '.review_viewer' / 'favorites.json'
+    folder.mkdir(parents=True)
+    for profile in ('full', 'web'):
+        result = run(profile)
+        favorites = by_key(result)['favorites']
+        assert (favorites.need, favorites.status) == (REQUIRED, PROBLEM)
+        assert favorites.detail.startswith('관심 기업 파일 자리가 폴더입니다(')
+        assert 'FAVORITES_PATH' in favorites.detail and str(folder) in favorites.detail
+        assert result.exit_code == 4
+    assert list(folder.iterdir()) == []
 
 
 # ── AI keys ──────────────────────────────────────────────────────────────────

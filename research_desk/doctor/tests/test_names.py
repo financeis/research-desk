@@ -15,6 +15,7 @@ import research_desk
 from research_desk.collector import settings as collector_settings
 from research_desk.core import llm
 from research_desk.doctor import checks, names
+from research_desk.features.companies import settings as companies_settings
 from research_desk.tests.architecture_rules import TABLE_OWNERS
 from research_desk.web import app as web_app
 
@@ -118,6 +119,17 @@ def test_the_session_file_is_the_collectors(monkeypatch):
     assert checks.session_file() == Path('sessions/samstudy.session')
     monkeypatch.setenv('TELEGRAM_SESSION_NAME', 'desk')
     assert checks.session_file() == Path('sessions/desk.session')
+
+
+@pytest.mark.parametrize('value', [None, '', '   ', '~/desk/favorites.json', '  ~/desk/favorites.json\t',
+                                   'data/favorites.json', ' data/favorites.json ', '/data/favorites/favorites.json'])
+def test_the_favorites_file_is_the_companies_features(monkeypatch, value):
+    if value is None:
+        monkeypatch.delenv('FAVORITES_PATH', raising=False)
+    else:
+        monkeypatch.setenv('FAVORITES_PATH', value)
+    assert checks.favorites_path() == companies_settings.favorites_path()
+    assert checks.FAVORITES_HOME_FILE == (companies_settings.HOME_FOLDER, companies_settings.FILE_NAME)
 
 
 def test_the_codex_lookup_is_the_llm_clients(clean_env, monkeypatch):

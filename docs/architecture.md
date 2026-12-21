@@ -107,7 +107,7 @@ reports (auto / review_needed) ──(같은 직접 연결)──▶ tag requeue
 | `features/flows` | 매일 수급 갱신 명령(`flows update`), 수급 랭킹·기업 수급 주소, 수급 표 네 개와 DB 함수 두 개 | `core`, `domain`, 기능 `prices`·`coverage`(둘 다 함수 안에서만) |
 | `features/freshness` | 모든 화면 맨 위 상태 줄의 주소(`/api/freshness`). 자기 표·설정 없음 | `core`, `domain`, 기능 `prices`·`flows`·`reports` |
 | `web` | 웹 서버 조립: 공통 보안 장치, 오류 응답, 화면 파일, 기능 등록 목록. 업무 처리를 하지 않는다 | `core`, `domain`, 기능의 공개 창구 |
-| `doctor` | 설치 점검 명령(`doctor`): 설정, DB 연결과 표·DB 함수 이름, 종목표 버전, PDF 보관소, 화면 빌드, 웹 시작 규칙, AI 키·텔레그램·KIS·codex·커밋 검사를 보기만 한다. 필요한 표·DB 함수 이름 목록(`doctor/names.py`). 등록은 `doctor/cli.py`, 점검은 명령이 돌 때만 불러온다 | `core`, `domain`, 웹 칸에서는 웹 시작 규칙 `web/settings.py` 하나 |
+| `doctor` | 설치 점검 명령(`doctor`): 설정, DB 연결과 표·DB 함수 이름, 종목표 버전, PDF 보관소, 화면 빌드, 웹 시작 규칙, 관심 기업 파일 자리, AI 키·텔레그램·KIS·codex·커밋 검사를 보기만 한다. 필요한 표·DB 함수 이름 목록(`doctor/names.py`). 등록은 `doctor/cli.py`, 점검은 명령이 돌 때만 불러온다 | `core`, `domain`, 웹 칸에서는 웹 시작 규칙 `web/settings.py` 하나 |
 
 - 기능끼리는 상대 기능의 `__init__.py`가 내보낸 이름으로만 주고받는다. 기능 사이 의존은 위 표에 적힌 방향(`reports → analysis`, `compare → reports·analysis`, `coverage → reports`, `review → coverage`, `peers → coverage·prices·reports`, `flows → prices·coverage`, `freshness → prices·flows·reports`)뿐이고, 거꾸로나 순환은 없다. `prices`는 다른 기능을 쓰지 않는다.
 - `analysis`에 웹 주소가 없는 이유: 리포트 목록이 분석 결과를 붙이려면 `reports`가 `analysis`를 써야 한다. `analysis`가 리포트 행을 직접 읽으면 서로 물고 물린다. 그래서 `analysis`는 받은 행을 분석만 하고, 분석 주소는 `reports`가 맡는다.

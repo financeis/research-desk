@@ -9,7 +9,10 @@ the version file, or a missing version file, only logs a warning (spec §8): the
 names and never stores the version.
 
 Favorites (spec §9.4). One JSON file: ``FAVORITES_PATH`` when set, otherwise
-``~/.review_viewer/favorites.json`` (``settings.favorites_path()``); tests pass their own path. Turning a favorite on or off first looks the received code up in the stock list,
+``~/.review_viewer/favorites.json`` (``settings.favorites_path()``); tests pass their own path.
+A path that is a folder raises ``NotReady("기업 목록", "관심 기업 파일 경로(FAVORITES_PATH)가 파일이
+아니라 폴더를 가리킵니다")`` on each use, after the stock list is prepared and before anything is
+read or written. Turning a favorite on or off first looks the received code up in the stock list,
 zero-padded to 6 digits (spec §6), then stores the code as received. So a code that has left the
 stock list cannot be removed either (known issue, kept). Changes run one at a time under a lock.
 No DB or AI settings are needed.
@@ -42,6 +45,7 @@ PathLike = Union[str, os.PathLike]
 
 AREA = "기업 목록"
 STOCK_LIST_UNREADABLE = "종목표 파일을 읽을 수 없습니다"
+FAVORITES_IS_A_FOLDER = "관심 기업 파일 경로(FAVORITES_PATH)가 파일이 아니라 폴더를 가리킵니다"
 STOCK_NOT_FOUND = "종목을 찾을 수 없습니다."
 CODE_WIDTH = 6
 
@@ -83,17 +87,29 @@ class CompaniesService:
                     stocks = self._stocks = load_stock_list()
         return stocks
 
+    def favorites_file(self) -> Path:
+        """The favorites file, looked at on every use. NotReady when its path is a folder (nothing
+        is read or written then), so the next request tries again once that is fixed."""
+        path = self.favorites_path
+        if path.is_dir():
+            logger.warning("관심 기업 파일 경로가 폴더입니다. 다음 요청 때 다시 봅니다: %s", path)
+            raise settings.NotReady(AREA, FAVORITES_IS_A_FOLDER)
+        return path
+
     def bootstrap(self) -> dict:
         """``GET /api/workspace``: the whole stock list in file order, and the favorites."""
-        return {"stocks": self.stock_list().catalog(), "favorites": favorites.load(self.favorites_path)}
+        stocks = self.stock_list().catalog()
+        return {"stocks": stocks, "favorites": favorites.load(self.favorites_file())}
 
     def set_favorite(self, code: str, enabled: bool) -> dict:
         """``PUT /api/favorites/{code}``: turn one favorite on or off; returns the favorites."""
-        if self.stock_list().lookup(code.zfill(CODE_WIDTH)) is None:
+        stocks = self.stock_list()
+        path = self.favorites_file()
+        if stocks.lookup(code.zfill(CODE_WIDTH)) is None:
             raise HTTPException(404, STOCK_NOT_FOUND)
         with self.favorite_lock:
-            (favorites.add if enabled else favorites.remove)(self.favorites_path, code)
-            return {"favorites": favorites.load(self.favorites_path)}
+            (favorites.add if enabled else favorites.remove)(path, code)
+            return {"favorites": favorites.load(path)}
 
 
 def load_stock_list() -> StockList:

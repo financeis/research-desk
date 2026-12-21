@@ -83,7 +83,7 @@ def test_the_command_prints_the_table_and_returns_0_when_ready(healthy, capsys):
     assert main(['doctor']) == 0
     out, err = capsys.readouterr()
     assert out.startswith('Research Desk 설치 점검 (프로필: full, ')
-    assert '결과: 필수 점검 7개가 모두 정상입니다. 준비됨(종료 코드 0)' in out
+    assert '결과: 필수 점검 8개가 모두 정상입니다. 준비됨(종료 코드 0)' in out
     assert err == ''
     assert_no_secrets(out)
 
