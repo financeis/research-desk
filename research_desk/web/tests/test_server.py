@@ -2,7 +2,8 @@
 
 The three old entry points (workspace, analytics, review_viewer) became ``web --view
 reports|market|review``. ``uvicorn.run`` is replaced in every test: no server starts. The command
-through ``python -m research_desk`` is tested in research_desk/tests/test_cli.py.
+through ``python -m research_desk`` is tested in research_desk/tests/test_cli.py. The namespace
+also carries ``hash_password`` (None unless ``--hash-password <이름>``; test_hash_password.py).
 """
 from __future__ import annotations
 
@@ -39,7 +40,8 @@ def served(monkeypatch, capsys) -> list:
 
 
 def test_register_adds_web_with_the_three_views():
-    assert parse(['web']) == argparse.Namespace(command='web', view='reports', func=serve)
+    assert parse(['web']) == argparse.Namespace(command='web', view='reports', hash_password=None,
+                                                func=serve)
     for view in ('reports', 'market', 'review'):
         assert parse(['web', '--view', view]).view == view
     with pytest.raises(SystemExit) as excinfo:

@@ -5,7 +5,7 @@
 - `create_app(dist=None)`(`app.py`): FastAPI 앱 하나에 공통 장치, 오류 응답, `/api/health`, 기능 라우터(`FEATURES` 순서), 화면 파일을 붙인다.
 - `FEATURES`: 기능 등록 목록. 웹 주소가 있는 기능은 여기 이름 하나로 앱에 연결된다. 지금 순서는 `companies, reports, compare, coverage, review, peers, freshness, flows`다.
 - `feature_router(feature)`: 기능 창구에서 라우터를 받는 한 가지 방법. 창구에 `web_router`가 있으면 그것을 불러 받고, 없으면 `feature.router`를 쓴다.
-- `web` 명령(`server.py`): `python -m research_desk web [--view reports|market|review]`.
+- `web` 명령(`server.py`): `python -m research_desk web [--view reports|market|review]`, 그리고 서버 없이 로그인 항목 한 줄을 만드는 `web --hash-password <이름>`.
 - 직접 맡는 주소: `GET /api/health`, `GET /`, `/assets/*`, `GET /openapi.json`.
 - 웹 입구 한 곳의 보안 장치(허용 호스트, 다른 출처의 쓰기 거절, 로그인). 로그인(HTTP Basic, `BasicLogin`)은 `create_app(users=…)`로 사용자를 받았을 때만 붙는다. 기능마다 따로 접근 제어를 붙이지 않는다.
 - 접근 규칙 가운데 FastAPI가 필요 없는 부분(`access.py`, 표준 라이브러리만): 로그인 항목 `이름:해시`의 모양과 읽기(`parse_users`), scrypt 해시 만들기·확인(`hash_password`·`verify`), Basic 머리글 읽기(`basic_credentials`).
@@ -51,10 +51,11 @@
   - `Research Desk: http://127.0.0.1:8520/?view=<view>` 한 줄을 찍고 `uvicorn.run(create_app(), host='127.0.0.1', port=8520)`. 서버가 멈추면 0이다. `--view`는 `reports`(기본)·`market`·`review`이고 그 밖은 사용법 오류 2다. 보기 이름은 화면 주소의 `?view=`에만 쓰이고 서버 동작은 같다.
   - 시작할 때 `settings.load_env()`를 부른다(모든 명령의 공통 규칙). 기능은 준비할 때마다 또 읽는다.
   - `127.0.0.1`에서만 연다. 로그인이 없으므로 `0.0.0.0` 등으로 넓히지 않는다.
-  - 프로세스 하나로 돈다. `workers`·`reload`를 넣지 않는다. 검토 되돌리기 기록, 커버리지 캐시, 웹 서버 AI 동시 호출 2개 제한, 분석 중 표시가 모두 프로세스 메모리에 있다.
+  - 프로세스 하나로 돈다. `workers`·`reload`를 넣지 않는다. 검토 되돌리기 기록, 커버리지 캐시, 웹 서버 AI 동시 호출 2개 제한, 분석 중 표시, 로그인 기억과 scrypt 동시 4개 제한이 모두 프로세스 메모리에 있다.
+  - `web --hash-password <이름>`: 서버를 켜지 않는다. `serve()`가 맨 먼저 이것을 보고, `.env`를 읽기 전·uvicorn과 `.app`을 불러오기 전에 끝낸다(`access`는 표준 라이브러리만 쓴다). 이름 형식은 argparse `type=`이 보아 틀리면 사용법 오류 2. 비밀번호는 터미널이면 `getpass`로 두 번(화면에 안 보임), 터미널이 아니면(파이프, Git Bash의 mintty) 경고 한 줄 뒤 입력에서 두 줄을 읽는다 — 그래서 새 프로세스 테스트가 입력으로 비밀번호를 넣을 수 있다. 12자 미만(두 번째를 묻기 전에)·두 번이 다름·읽을 입력 없음은 stderr 한 줄과 1, stdout 비움. 성공하면 stdout에 `<이름>:<해시>` 한 줄만(여러 명이면 사람이 쉼표로 잇는다 — `WEB_AUTH_USERS=` 줄 전체를 찍으면 두 번째 사람의 줄이 첫 사람을 덮어쓰기 쉬워서다), stderr에 잇는 법 안내, 0.
   - 저장소 루트에서 실행한다. PDF 폴더(`./reports`)와 종목표 기본 경로가 현재 폴더 기준이다.
 - FastAPI는 `web` 명령이 돌 때만 불러온다.
-  - `cli.py`는 어느 명령이든 `research_desk.web.server`를 import한다. 그래서 `server.py` 최상위는 `argparse`와 `core.settings`만 import하고, `uvicorn`과 `.app`(FastAPI와 모든 기능)은 `serve()` 안에서 import한다. `web/__init__.py`는 아무것도 import하지 않는다.
+  - `cli.py`는 어느 명령이든 `research_desk.web.server`를 import한다. 그래서 `server.py` 최상위는 표준 라이브러리(`argparse`·`getpass`·`sys`)와 `core.settings`만 import하고, `.access`는 쓰는 함수 안에서, `uvicorn`과 `.app`(FastAPI와 모든 기능)은 `serve()` 안에서 import한다. `web/__init__.py`는 아무것도 import하지 않는다.
   - 이유: FastAPI·uvicorn은 `requirements-workspace.txt`에만 있다. `collect`·`tag`·`stocks`·`prices`·`flows`·`peers inspect`는 웹 패키지 없이 돌고 가볍게 시작해야 한다. `research_desk/tests/test_cli.py`가 새 프로세스로 `python -m research_desk`를 돌려 `fastapi`·`uvicorn`·`research_desk.web.app`(과 LangGraph·pymongo·유사 기업 웹 쪽·수급 웹 쪽)이 불러와지지 않았는지 확인한다.
   - 예외: `peers build`는 실행 중에 리포트 기능 창구를 거쳐 FastAPI를 불러오므로, `web`처럼 웹 패키지가 설치돼 있어야 돈다. 명령 없는 실행과 다른 명령은 그대로 웹 패키지에 기대지 않는다.
 
@@ -76,3 +77,4 @@
 - `test_isolation.py`는 실제 기능 서비스로, DB 설정이 없을 때와 종목표가 없을 때 멈추는 기능과 멈추지 않는 기능, 원인을 고친 뒤 재시작 없는 회복, 응답에 경로가 없음을 본다. 새 기능은 자기 준비 조건을 여기에 더한다(유사 기업은 공개 빌드 없음과 검색의 `OPENAI_API_KEY` 없음까지, 상태 줄은 주가 창구의 `주가` 503).
 - 꼭 지킬 검증: 허용 출처 넷과 쓰기 메서드(POST·PUT·PATCH·DELETE), 다른 호스트 400, 두 검사의 순서, `NotReady` 503(동기·비동기 핸들러·의존 함수)과 경고 한 줄, 일반 503과 트레이스백 로그와 비밀 미노출, health는 늘 200, 화면 파일·`no-cache`·빌드 안내 503·`index.html`을 요청마다 찾음, 기본 화면 폴더, `/openapi.json` 켜짐·docs 꺼짐, 앱을 만들 때 설정을 읽지 않음.
 - 로그인: `test_access.py`가 항목 모양·확인·Basic 머리글을, `test_login.py`가 `create_app(users=…)`로 만든 앱에서 401 모양과 머리글, health만 열림, 맞는·틀린 비밀번호, 모르는 이름도 scrypt를 탐, 기억 64개와 열쇠, 이벤트 루프 밖 스레드·동시 4개, 검사 순서, 기록 줄을 본다. scrypt가 느리므로 진짜 해시는 모듈 범위 fixture에서 한 번만 만들고, 많은 사용자가 필요한 시험은 `access.verify`를 가짜로 바꾼다. 실패 대기는 `_pause_after_failure`를 바꿔 기록만 한다(시간을 재지 않는다).
+- `web --hash-password`: `test_hash_password.py`가 터미널(가짜 `getpass`)과 터미널이 아닌 입력, 짧은·다른·없는 비밀번호, 이름 형식 오류 2, 출력 한 줄이 `parse_users`·`verify`로 되돌아가는지, `uvicorn.run`·`load_env`를 부르지 않는지를 보고, 새 프로세스(`-X importtime`, 입력으로 비밀번호 두 줄)에서 FastAPI·uvicorn·Starlette·`research_desk.web.app`이 올라오지 않는지 본다. 이 명령은 `.env`를 읽기 전에 끝나고 파일·네트워크에 닿지 않으므로 새 프로세스로 실제 실행해도 된다(다른 명령은 새 프로세스로 실행하지 않는다).

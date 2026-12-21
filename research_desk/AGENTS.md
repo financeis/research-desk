@@ -100,7 +100,7 @@
 입구 테스트(`tests/test_cli.py`).
 - 자동 fixture `clean_env`가 명령이 읽을 수 있는 설정(`ENV` 목록)을 모두 지우고, 현재 폴더를 임시 폴더로 바꿔 상대 경로 기본값(`./reports`, 종목표 기본 경로, `sessions/`)이 실제 파일에 닿지 않게 하고, DB 풀·Supabase 클라이언트·텔레그램 클라이언트를 거절하는 가짜로 바꾼다. 명령이 새 설정을 읽게 되면 그 이름을 `ENV`에 더한다.
 - `web`은 `uvicorn.run`을 바꿔 서버를 띄우지 않고, `web.app.DEFAULT_DIST`를 없는 임시 폴더로 돌려 실제 화면 파일을 읽지 않는다.
-- 새 프로세스로 `python -m research_desk`를 띄우는 테스트(`run_python`)는 저장소 폴더에서 돈다. 그 프로세스는 pytest 밖이라 `.env` 차단이 걸리지 않으므로, 명령 함수가 돌기 전에 끝나는 경우(`--help`, 명령 없음)만 이렇게 시험한다. 실제 명령을 새 프로세스로 돌리는 테스트는 만들지 않는다(실제 `.env`를 읽고 실제 DB·AI·텔레그램에 닿는다).
+- 새 프로세스로 `python -m research_desk`를 띄우는 테스트(`run_python`)는 저장소 폴더에서 돈다. 그 프로세스는 pytest 밖이라 `.env` 차단이 걸리지 않으므로, 명령 함수가 돌기 전에 끝나는 경우(`--help`, 명령 없음)만 이렇게 시험한다. 실제 명령을 새 프로세스로 돌리는 테스트는 만들지 않는다(실제 `.env`를 읽고 실제 DB·AI·텔레그램에 닿는다). 예외 하나: `web --hash-password`는 `.env`를 읽기 전에 끝나고 파일·네트워크에 닿지 않아서, `web/tests/test_hash_password.py`가 새 프로세스로 돌려 웹 패키지를 불러오지 않는지 본다.
 - 명령을 더하거나 바꾸면 함께 고친다: `--help`가 0인지 보는 `COMMANDS`, 명령 목록을 고정한 `test_the_help_lists_every_command`, 사용법 오류 표 `USAGE_ERRORS`, 설정 목록 `ENV`, `-X importtime`으로 무거운 패키지가 로드되지 않는지 보는 테스트와 그 목록 `NOT_LOADED_WITHOUT_A_COMMAND`(명령이 새로 끌어오는 무거운 패키지를 더한다).
 - `set-version` 실패 테스트는 버전 정보 파일을 실패 전후 바이트로 비교하고, 폴더의 파일 이름 목록으로 임시 파일이 남지 않았는지 본다. 이 확인을 느슨하게 바꾸지 않는다.
 
