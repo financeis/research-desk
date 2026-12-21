@@ -22,8 +22,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 WORKDIR /app
-COPY requirements.txt requirements-workspace.txt ./
-RUN pip install -r requirements-workspace.txt
+# constraints.txt pins every package to the version the test suite passed with on the PC.
+COPY requirements.txt requirements-workspace.txt constraints.txt ./
+RUN pip install -r requirements-workspace.txt -c constraints.txt
 
 # A user without root rights runs the server. /data holds what must outlive the container (the
 # PDF cache and the favorites file); compose mounts named volumes there, and an empty named volume

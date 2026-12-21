@@ -8,6 +8,7 @@
 !docs/stock_data/
 !requirements.txt
 !requirements-workspace.txt
+!constraints.txt
 
 # Never, wherever it sits: secrets, Telegram sessions, user data, local tools, build output.
 .env*

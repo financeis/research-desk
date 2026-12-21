@@ -4,10 +4,10 @@
 
 ## 처음 설치 (순서대로)
 
-1. 파이썬 가상 환경과 패키지. 수집·분류·주가 갱신(`prices update`)·수급 갱신(`flows update`)·`peers inspect`만 쓰면 `requirements.txt`(MongoDB용 pymongo, KIS용 httpx 포함), 웹앱과 유사도 계산(`peers build`)까지 쓰면 `requirements-workspace.txt`(FastAPI·uvicorn 추가 — `peers build`는 실행 중에 리포트 기능을 거쳐 FastAPI를 불러온다), 테스트·커밋 검사까지 쓰면 `requirements-dev.txt`(pytest 추가, 앞의 둘 포함).
+1. 파이썬 가상 환경과 패키지. 수집·분류·주가 갱신(`prices update`)·수급 갱신(`flows update`)·`peers inspect`만 쓰면 `requirements.txt`(MongoDB용 pymongo, KIS용 httpx 포함), 웹앱과 유사도 계산(`peers build`)까지 쓰면 `requirements-workspace.txt`(FastAPI·uvicorn 추가 — `peers build`는 실행 중에 리포트 기능을 거쳐 FastAPI를 불러온다), 테스트·커밋 검사까지 쓰면 `requirements-dev.txt`(pytest 추가, 앞의 둘 포함). 어느 것이든 `-c constraints.txt`를 붙인다 — 같은 버전으로 맞춰 설치하므로, 테스트를 통과한 것과 같은 프로그램이 깔린다(붙이지 않으면 그날의 최신판이 깔려 시험하지 않은 조합이 될 수 있다).
    ```powershell
    python -m venv .venv
-   .venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+   .venv\Scripts\python.exe -m pip install -r requirements-dev.txt -c constraints.txt
    ```
 2. 커밋 검사 켜기. 1번(pytest 설치)보다 먼저 하면 첫 커밋이 "파이썬/pytest 없음"으로 막힌다.
    ```powershell
@@ -145,6 +145,8 @@
 ## 웹 서버 컨테이너 (Docker)
 
 웹앱만 컨테이너로 돌릴 수 있다. 수집(`collect`)·분류(`tag`)·매일 주가·수급 갱신·유사도 계산은 지금처럼 PC에서 돈다 — 컨테이너는 같은 DB와 원격 PDF 보관소를 읽고 쓰는 "창구"일 뿐이다. 파일은 저장소 맨 위의 `Dockerfile`(화면 빌드 + 파이썬, 관리자 권한 없는 사용자 `desk`로 실행), `compose.yaml`(실행 설정), `.dockerignore`(키·세션·PDF·백업이 이미지에 들어가지 않게 막는 목록).
+
+이미지의 파이썬 패키지는 `constraints.txt`의 고정 버전으로 깔린다(`pip install -r requirements-workspace.txt -c constraints.txt`) — PC에서 테스트를 통과한 버전과 같다. 그 파일을 바꾸면(아래 "고정 버전 파일(constraints.txt) 새로 만들기") 이미지도 다시 만든다.
 
 컨테이너용 `.env`에 꼭 있어야 하는 것:
 - `WEB_AUTH_USERS`. 컨테이너 안의 서버는 모든 주소(`0.0.0.0`)에서 듣기 때문에 로그인이 없으면 켜지지 않는다(종료 코드 4, `docker compose logs web`에 `웹 서버를 켜지 않았습니다. 이유: …`). 이때 재시작 설정 때문에 같은 문장이 간격을 두고 되풀이된다 — `.env`를 고치고 `docker compose up -d`.
@@ -384,3 +386,19 @@ python -m research_desk peers inspect
 .venv\Scripts\python.exe -m pytest
 ```
 `research_desk/` 아래 테스트만 모은다(구조 검사 포함). DB·AI·텔레그램·MongoDB·KIS에 접속하지 않고 `.env`를 읽지 않는다. 커밋 검사가 같은 것을 돌린다. 파이프로 결과를 받아 읽을 때는 `$env:PYTHONIOENCODING='utf-8'`을 먼저 둔다(한국어 메시지가 `\uXXXX`로 깨지지 않게).
+
+## 고정 버전 파일(constraints.txt) 새로 만들기
+
+`constraints.txt`는 세 요구 파일(`requirements.txt`·`requirements-workspace.txt`·`requirements-dev.txt`)이 끌어오는 모든 패키지를 테스트를 통과한 버전 하나씩으로 적은 목록이다. 설치(위 "처음 설치" 1)와 웹 서버 이미지(`Dockerfile`)가 이 파일로 버전을 맞춘다. 목록에 있어도 설치할 패키지가 아니면 깔지 않는다(버전만 정한다). 커밋 검사의 `research_desk/tests/test_constraints.py`가 이 파일과 지금 가상 환경이 어긋나면(빠진 패키지, 쓰지 않는 패키지, 다른 버전) 실패하며 무엇이 어긋났는지 적는다.
+
+패키지를 올리거나(보안 수정 등) 요구 파일에 패키지를 더한 뒤 (순서대로):
+1. 빈 임시 가상 환경에 `-c` 없이 설치한다 — 요구 파일의 범위 안에서 그날의 최신판이 깔린다. 이 PC의 `.venv`는 쓰지 않는다(요구 파일 밖의 패키지가 섞여 있을 수 있다).
+   ```powershell
+   python -m venv $env:TEMP\rd-fresh
+   & $env:TEMP\rd-fresh\Scripts\python.exe -m pip install -r requirements-dev.txt
+   & $env:TEMP\rd-fresh\Scripts\python.exe -m pip freeze
+   ```
+2. 출력된 `이름==버전` 줄로 `constraints.txt`의 고정 줄을 바꾼다. 맨 위 설명 줄은 그대로 두고, `colorama` 줄 끝에는 `; platform_system == "Windows"`를 다시 붙인다(윈도우에서만 쓰는 패키지 — 리눅스 컨테이너에는 깔리지 않는다). 파일은 영어·숫자만(ASCII) 둔다.
+3. 이 PC의 `.venv`를 그 버전으로 맞추고 전체 테스트를 돌린다: `.venv\Scripts\python.exe -m pip install -r requirements-dev.txt -c constraints.txt`, 그다음 `.venv\Scripts\python.exe -m pytest`.
+4. 컨테이너를 쓰면 이미지를 다시 만든다(`docker compose build`). 어떤 버전에 리눅스용 설치 파일(wheel)이 없어 여기서 실패하면 그 패키지 하나만 리눅스용이 있는 버전으로 고르고 그 줄에 이유를 주석으로 적는다.
+5. `constraints.txt`만 한 커밋으로 올린다. 임시 가상 환경(`$env:TEMP\rd-fresh`)은 지운다.
