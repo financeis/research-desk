@@ -13,9 +13,10 @@ of 1000 keyed on ``id`` (``Storage.report_files_page``: ``gt(id, last)``, ``orde
   (``size_mismatch``) and, with ``--hash``, a SHA-256 that differs (``hash_mismatch``). Local files
   no row names are only counted (``notices.local_only``). The remote store settings are not read.
 - ``push [--dry-run] [--limit N] [--concurrency N]``: each row's local file is read once for its
-  SHA-256 (must equal the row's, or it is a problem and not uploaded) and its MD5; it is uploaded
-  (one PUT with Content-MD5) when the store has no such object, a different size, or an ETag that
-  is not that MD5 (a multipart ETag never is). Running it again uploads only what is still missing
+  size and SHA-256 (each must equal the row's — the size first, as in ``audit`` — or it is a
+  problem and not uploaded) and its MD5; it is uploaded (one PUT with Content-MD5) when the store
+  has no such object, a different size, or an ETag that is not that MD5 (a multipart ETag never
+  is). Running it again uploads only what is still missing
   or wrong. ``--limit N`` stops after N uploads have started (the rest is ``unchecked``).
   ``--dry-run`` uploads nothing and counts ``would_upload``. Ctrl+C stops starting new files, waits
   for the ones in flight and still prints the JSON so far (``"interrupted": true``, exit 1). After
@@ -23,7 +24,7 @@ of 1000 keyed on ``id`` (``Storage.report_files_page``: ``gt(id, last)``, ``orde
   (``"stopped": "upload_failures"``).
 - ``verify [--sample N]``: every row ↔ the store's listing: present, same size as the row, and,
   when the local file is here, the ETag equal to the local MD5 (``etag_checked``; rows without a
-  local file are ``size_only``). Objects no row names are only counted (``notices.remote_only``).
+  local file are ``size_only``, and still ``etag_mismatch`` when the ETag is not an md5). Objects no row names are only counted (``notices.remote_only``).
   ``--sample N`` downloads N random present objects plus edge cases (the first object whose name
   has ``+``, ``%``, ``&``, ``#``, a space, decomposed Hangul, and the largest one) into a temporary
   folder and compares their SHA-256 with the rows.
@@ -42,6 +43,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import sys
 import tempfile
 import threading
@@ -416,10 +418,10 @@ def push(args: argparse.Namespace, report: Report, progress: Progress) -> None:
             size, sha256, md5 = digests(row.path)
         except OSError as exc:
             return ('read_failed', _error_text(exc))
+        if row.size is not None and size != row.size:       # audit's rule: the size first
+            return ('size_mismatch', size)
         if row.sha256 is not None and sha256 != row.sha256:
             return ('hash_mismatch', size)
-        if row.sha256 is None and row.size is not None and size != row.size:
-            return ('size_mismatch', size)
         stored = remote.get(row.name)
         if stored is not None and stored[0] == size and pdfstore.etag_matches(stored[1], md5.hex()):
             return ('already',)
@@ -491,6 +493,10 @@ VERIFY_PROBLEMS = ('bad_path', 'missing_remote', 'size_mismatch', 'etag_mismatch
                    'sample_mismatch', 'sample_failed')
 VERIFY_NOTICES = ('duplicate_path', 'remote_only', 'no_db_hash')
 
+# The ETag of an object put in one PUT: its md5 in hex. Anything else (multipart ``…-N``, another
+# shape) cannot be checked against a file by any download.
+_MD5_ETAG = re.compile(r'[0-9a-f]{32}')
+
 
 def choose(population: list[Row], count: int) -> list[Row]:
     """``count`` random rows of ``population`` (all of them when there are fewer)."""
@@ -535,6 +541,9 @@ def verify(args: argparse.Namespace, report: Report, progress: Progress) -> None
                 report.problem('read_failed', row, error=_error_text(md5))
             elif md5 is None:
                 report.data['size_only'] += 1
+                if not _MD5_ETAG.fullmatch(stored[1]):
+                    report.problem('etag_mismatch', row, etag=stored[1], local_md5=None,
+                                   multipart='-' in stored[1])
             else:
                 report.data['etag_checked'] += 1
                 if not pdfstore.etag_matches(stored[1], md5):

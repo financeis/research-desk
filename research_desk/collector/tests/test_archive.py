@@ -321,6 +321,18 @@ def test_push_without_a_row_hash_checks_the_size_and_notes_it(capsys, reports, s
     assert report['notices']['no_db_hash'] == 2
 
 
+def test_push_refuses_a_file_whose_size_differs_from_the_row_even_with_the_same_hash(
+        capsys, reports, storage, bucket):
+    """audit's rule: a size that differs from the row is a problem whatever the hash says."""
+    add(reports, storage, 1, '1_a.pdf', size=3)               # right SHA-256, wrong size
+    add(reports, storage, 2, '2_b.pdf', size=4, sha256='d' * 64)   # both wrong: the size first
+    code, report, _ = run(capsys, 'push')
+    assert code == 1
+    assert {k: v for k, v in report['problems'].items() if v} == {'size_mismatch': 2}
+    assert sorted(e['id'] for e in report['examples']['size_mismatch']) == [1, 2]
+    assert bucket.count('put_object') == 0 and report['uploaded'] == 0
+
+
 def test_dry_run_uploads_nothing(capsys, reports, storage, bucket):
     for rid in range(1, 6):
         add(reports, storage, rid, f'{rid}_a.pdf')
@@ -472,6 +484,25 @@ def test_verify_problems(capsys, reports, storage, bucket):
         'missing_remote': 1, 'size_mismatch': 1, 'etag_mismatch': 2}
     multipart = {e['id']: e['multipart'] for e in report['examples']['etag_mismatch']}
     assert multipart == {3: True, 4: False}
+
+
+def test_verify_without_the_local_files_still_rejects_an_etag_that_is_no_md5(capsys, reports,
+                                                                             storage, bucket):
+    """A cold PC (no local copies) cannot compare md5s, but an ETag that is not a single-PUT md5
+    (multipart, or not 32 hex digits) cannot be checked by any download either."""
+    pushed(capsys, reports, storage, ['1_a.pdf', '2_b.pdf', '3_c.pdf', '4_d.pdf'])
+    for name in ('1_a.pdf', '2_b.pdf', '3_c.pdf', '4_d.pdf'):
+        (storage / name).unlink()
+    bucket.store('pdf/2_b.pdf', bucket.objects['pdf/2_b.pdf'],
+                 etag=md5_hex(bucket.objects['pdf/2_b.pdf']) + '-2')
+    bucket.store('pdf/3_c.pdf', bucket.objects['pdf/3_c.pdf'], etag='notanmd5')
+    bucket.store('pdf/4_d.pdf', bucket.objects['pdf/4_d.pdf'], etag='0' * 31)   # one digit short
+    code, report, _ = run(capsys, 'verify')
+    assert code == 1
+    assert (report['present'], report['etag_checked'], report['size_only']) == (4, 0, 4)
+    assert {k: v for k, v in report['problems'].items() if v} == {'etag_mismatch': 3}
+    examples = {e['id']: (e['local_md5'], e['multipart']) for e in report['examples']['etag_mismatch']}
+    assert examples == {2: (None, True), 3: (None, False), 4: (None, False)}
 
 
 def test_sample_takes_the_edge_cases_the_largest_and_random_ones(capsys, reports, storage, bucket,
