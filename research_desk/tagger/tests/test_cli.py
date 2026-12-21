@@ -619,18 +619,37 @@ def test_inspect_and_reset_worker_do_not_check_the_pdf_store(tagger_env, backend
 
 
 # ── a batch the PDF store stopped: report, then exit 1 (it clears once the store answers) ─
+# The rule: rows were taken, none of them was finished (auto 0, review_needed 0), and at least one
+# failed on the store. A batch with mixed failures (the store for most rows, a deadline or a bug
+# for the rest) is the same outage: exit 0 would let run-batches.ps1 take the same rows again and
+# again as a success.
 
-STORE_UNREACHABLE = ("PDF 보관소에 닿지 못해 가져간 행을 하나도 분류하지 못했습니다(모두 분류 대기로 "
-                     "되돌렸습니다). 보관소 접속(네트워크·권한)을 확인한 뒤 다시 실행하세요.")
+STORE_UNREACHABLE = ("가져간 행을 하나도 분류하지 못했습니다(모두 분류 대기로 되돌렸습니다). "
+                     "PDF 보관소에 닿지 못한 행이 있습니다 — 보관소 접속(네트워크·권한)을 확인한 뒤 "
+                     "다시 실행하세요.")
+ESCALATE_STORE_UNREACHABLE = ("고른 행을 하나도 다시 분류하지 못했습니다. PDF 보관소에 닿지 못한 행이 "
+                              "있습니다 — 보관소 접속(네트워크·권한)을 확인한 뒤 같은 명령을 다시 "
+                              "실행하세요.")
 
 
 def _store_report(processed, storage_errors, **others):
     return {"model": "m", "processed": processed, "auto": 0, "review_needed": 0,
-            "unhandled_errors": 0, "storage_errors": storage_errors, **others}
+            "transient_errors": 0, "deadline_errors": 0, "unhandled_errors": 0,
+            "storage_errors": storage_errors, **others}
 
 
-def test_run_exits_1_when_the_store_stopped_every_row_it_took(env, backend, capsys):
-    backend.report = _store_report(10, 10)
+NO_ROW_FINISHED = {
+    "all-store": _store_report(10, 10),
+    "store-and-deadline": _store_report(10, 9, deadline_errors=1),
+    "store-and-unhandled": _store_report(10, 9, unhandled_errors=1),
+    "store-and-transient": _store_report(10, 1, transient_errors=9),
+}
+
+
+@pytest.mark.parametrize("report", NO_ROW_FINISHED.values(), ids=NO_ROW_FINISHED)
+def test_run_exits_1_when_no_row_it_took_was_finished_and_one_failed_on_the_store(env, backend, capsys,
+                                                                                    report):
+    backend.report = report
     assert main(["tag", "run", "--worker-id", "w-9"]) == 1
     out, err = capsys.readouterr()
     assert json.loads(out) == {**backend.report, "worker_id": "w-9"}     # the report as usual
@@ -639,12 +658,35 @@ def test_run_exits_1_when_the_store_stopped_every_row_it_took(env, backend, caps
 
 @pytest.mark.parametrize("report", [
     _store_report(10, 9, auto=1),        # one row read: the store answers
+    _store_report(10, 9, review_needed=1),
     _store_report(0, 0),                 # nothing taken
+    _store_report(10, 0, transient_errors=10),   # no row finished, but none failed on the store
     {"model": "m", "processed": 2, "auto": 2, "review_needed": 0},   # a report without the key
-], ids=["some-rows-read", "nothing-taken", "no-store-key"])
-def test_run_exits_0_unless_every_row_failed_on_the_store(env, backend, capsys, report):
+], ids=["some-rows-read", "some-rows-to-review", "nothing-taken", "no-store-failure", "no-store-key"])
+def test_run_exits_0_unless_no_row_was_finished_and_the_store_failed_one(env, backend, capsys, report):
     backend.report = report
     assert main(TAGGING["run"]) == 0
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("report", NO_ROW_FINISHED.values(), ids=NO_ROW_FINISHED)
+def test_escalate_exits_1_by_the_same_rule(env, backend, capsys, report):
+    backend.fetch_rows = [[{"id": 3}, {"id": 9}]]
+    backend.report = report
+    assert main(TAGGING["escalate"]) == 1
+    out, err = capsys.readouterr()
+    assert json.loads(out) == backend.report                              # the report as usual
+    assert err == ESCALATE_STORE_UNREACHABLE + "\n"
+
+
+@pytest.mark.parametrize("report", [
+    _store_report(2, 1, auto=1),
+    _store_report(2, 0, transient_errors=2),
+], ids=["some-rows-read", "no-store-failure"])
+def test_escalate_exits_0_otherwise(env, backend, capsys, report):
+    backend.fetch_rows = [[{"id": 3}, {"id": 9}]]
+    backend.report = report
+    assert main(TAGGING["escalate"]) == 0
     assert capsys.readouterr().err == ""
 
 

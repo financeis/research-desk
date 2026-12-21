@@ -14,7 +14,7 @@ import asyncio
 from collections import Counter
 from typing import Any
 
-from research_desk.core.pdfstore import StorageUnavailable
+from research_desk.core.pdfstore import StorageConfigError, StorageUnavailable
 from research_desk.domain.stocks import StockList
 from research_desk.tagger.graph import build_graph
 from research_desk.tagger.nodes.llm_extract import LLMTransientError
@@ -85,10 +85,12 @@ async def run_batch(
             except LLMTransientError as e:
                 await _revert(row["id"])
                 return {"id": row["id"], "error": "transient", "detail": str(e)}
-            except StorageUnavailable as e:
-                # The remote PDF store could not be reached: nothing is wrong with the row. Counted
-                # on its own so `tag run` can end 1 when the store stopped the whole batch.
-                # The text names the operation and error code only (no key, no endpoint).
+            except (StorageUnavailable, StorageConfigError) as e:
+                # The remote PDF store could not be used: nothing is wrong with the row. Counted on
+                # its own so `tag run` can end 1 when the store stopped the batch. A setting that
+                # fails only now (the start-up check passed, but the client cannot be made: a
+                # broken boto3) is the same — never a tagging result. The text names the
+                # operation and error code, or the setting's name: no key, no endpoint.
                 await _revert(row["id"])
                 return {"id": row["id"], "error": "storage_unavailable", "detail": str(e)}
             except asyncio.TimeoutError:

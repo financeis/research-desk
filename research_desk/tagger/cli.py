@@ -5,9 +5,11 @@
 the message is on stderr and no DB function was called, so no row was claimed).
 Any other error propagates as an exception (exit code 1), except in requeue,
 which prints one line on stderr (stdout empty) and returns 1. A normal ``run``
-(no --dry-run, no --row-ids) whose every claimed row failed because the remote
-PDF store could not be reached prints its report, then ``STORE_UNREACHABLE``
-on stderr, and returns 1 (the rows are back to pending).
+(no --dry-run, no --row-ids) that claimed rows, finished none of them (no
+``auto``, no ``review_needed``) and had at least one fail on the remote PDF
+store prints its report, then ``STORE_UNREACHABLE`` on stderr, and returns 1
+(the rows are back to pending). ``escalate`` follows the same rule for the rows
+it picked (``ESCALATE_STORE_UNREACHABLE``).
 
 Start-up checks, all before the DB pool opens (spec §5, §7, §8):
 - run / escalate: the key of the model actually used (``--model``, else
@@ -52,11 +54,15 @@ STOCK_LIST_VERSION_MISMATCH = (
     "python -m research_desk stocks set-version --as-of <자료 기준일, YYYY-MM-DD>를 "
     "실행한 뒤 다시 시작하세요."
 )
-# stderr for exit code 1 after a run whose every claimed row failed on the remote PDF store
-# (the report is printed first): a state that clears once the store answers again.
+# stderr for exit code 1 after a batch that finished no row and had a row fail on the remote PDF
+# store (the report is printed first): a state that clears once the store answers again.
 STORE_UNREACHABLE = (
-    "PDF 보관소에 닿지 못해 가져간 행을 하나도 분류하지 못했습니다(모두 분류 대기로 "
-    "되돌렸습니다). 보관소 접속(네트워크·권한)을 확인한 뒤 다시 실행하세요."
+    "가져간 행을 하나도 분류하지 못했습니다(모두 분류 대기로 되돌렸습니다). "
+    "PDF 보관소에 닿지 못한 행이 있습니다 — 보관소 접속(네트워크·권한)을 확인한 뒤 다시 실행하세요."
+)
+ESCALATE_STORE_UNREACHABLE = (
+    "고른 행을 하나도 다시 분류하지 못했습니다. PDF 보관소에 닿지 못한 행이 있습니다 — "
+    "보관소 접속(네트워크·권한)을 확인한 뒤 같은 명령을 다시 실행하세요."
 )
 
 
@@ -207,11 +213,15 @@ def _run(args) -> int:
 
 
 def _store_stopped_the_batch(report: dict) -> bool:
-    """Rows were claimed and every one of them failed because the remote PDF store could not be
-    reached. Exit 0 here would let ``scripts/run-batches.ps1`` claim the same rows again and again
-    as a success; 1 makes it reset, retry and then stop."""
-    processed = report.get("processed", 0)
-    return processed > 0 and report.get("storage_errors", 0) == processed
+    """Rows were taken, none of them was finished (no ``auto``, no ``review_needed``: every one
+    failed and went back), and at least one failed on the remote PDF store. A mixed batch — the
+    store for most rows, a deadline or an error for the rest — is the same outage: exit 0 here
+    would let ``scripts/run-batches.ps1`` claim the same rows again and again as a success; 1
+    makes it reset, retry and then stop. A batch whose every row failed elsewhere (the AI
+    refused them all) stays 0, as before."""
+    return (report.get("processed", 0) > 0
+            and report.get("auto", 0) == 0 and report.get("review_needed", 0) == 0
+            and report.get("storage_errors", 0) > 0)
 
 
 async def _cmd_run(tagging: _Tagging, *, batch_size: int, dry_run: bool,
@@ -248,11 +258,15 @@ def _escalate(args) -> int:
                                    args.max_concurrent_llm)
     except NotReadyToRun as exc:
         return _not_ready(exc)
-    asyncio.run(_cmd_escalate(tagging, since_text=args.since))
+    report = asyncio.run(_cmd_escalate(tagging, since_text=args.since))
+    if report is not None and _store_stopped_the_batch(report):
+        print(ESCALATE_STORE_UNREACHABLE, file=sys.stderr)
+        return 1
     return 0
 
 
-async def _cmd_escalate(tagging: _Tagging, *, since_text: str) -> None:
+async def _cmd_escalate(tagging: _Tagging, *, since_text: str) -> Optional[dict]:
+    """The batch report, or None when no row was picked."""
     sb = await _open_db()
     client = _make_llm_client()
     try:
@@ -263,7 +277,7 @@ async def _cmd_escalate(tagging: _Tagging, *, since_text: str) -> None:
         ids = [r["id"] for r in rows]
         if not ids:
             print(json.dumps({"escalated": 0, "since": since_text}))
-            return
+            return None
         # Re-tags the picked rows by id without re-checking their status
         # (known race with a manual review of the same row, kept as is).
         report = await run_batch(
@@ -279,6 +293,7 @@ async def _cmd_escalate(tagging: _Tagging, *, since_text: str) -> None:
             per_row_deadline_s=tagging.per_row_deadline_s,
         )
         _print_json(report)
+        return report
     finally:
         await sb.close()
         await client.close()

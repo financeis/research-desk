@@ -525,6 +525,40 @@ async def test_a_pdf_store_that_cannot_be_reached_puts_the_row_back_to_pending(
     assert not [s for s in REMOTE_SECRETS if any(s in str(x) for x in mock_supabase.executed)]
 
 
+@pytest.mark.asyncio
+async def test_a_store_setting_that_fails_mid_run_is_a_store_failure_not_a_result(
+        krx, mock_llm_client, mock_supabase, tmp_path, monkeypatch):
+    """The start-up check passed but the store cannot be used now (boto3 broken since: the client
+    cannot be made). Counted as ``storage_errors`` (not ``unhandled``), back to pending, and no
+    tagging result is written."""
+    from research_desk.core import pdfstore
+    from research_desk.core.tests.fake_s3 import remote_store
+    monkeypatch.setenv("STORAGE_BASE_DIR", str(tmp_path / "reports"))
+    remote_store(monkeypatch)
+
+    def broken(remote, purpose):
+        raise ImportError("No module named 'boto3'")
+
+    monkeypatch.setattr(pdfstore, "_build_client", broken)
+    mock_supabase.queue_fetch([_row(32, file_path="32_x.pdf")])
+    mock_llm_client.set_response(make_llm_extraction())
+
+    report = await run_batch(
+        sb=mock_supabase, client=mock_llm_client, krx=krx,
+        taxonomy_version="KRX@2026-05-08",
+        batch_size=10, dry_run=False, row_ids=[],
+        model="gpt-5.4-mini", max_concurrent_llm=2, worker_id="w1",
+    )
+
+    assert (report["processed"], report["storage_errors"], report["unhandled_errors"]) == (1, 1, 0)
+    assert (report["auto"], report["review_needed"]) == (0, 0)
+    from research_desk.tagger.sql import UPDATE_SQL
+    assert [args for sql, args in mock_supabase.executed
+            if "tagging_status='pending'" in sql and "id=$1" in sql] == [(32,)]
+    assert not [sql for sql, args in mock_supabase.executed if sql == UPDATE_SQL]   # no result
+    mock_llm_client.parse.assert_not_called()
+
+
 def test_a_store_failure_is_counted_apart_from_the_other_errors():
     from research_desk.tagger.orchestrator import _aggregate
 
