@@ -7,7 +7,8 @@ happens in the features. The common devices are the old app's (langgraph_tagger/
   the docs pages are off.
 - Hosts: only ``127.0.0.1``, ``localhost`` and ``testserver`` (anything else: 400 ``Invalid host
   header``). ``HostCheck`` answers as Starlette's ``TrustedHostMiddleware`` did, and also reads an
-  IPv6 host in brackets (``[::1]:8520``), which the ``web`` command adds.
+  IPv6 host in brackets (``[::1]:8520``), which the ``web`` command adds. Unlike it, two ``Host``
+  headers or a port that is not 1 to 65535 in digits is 400 too (no browser sends either).
 - Origins: a request other than GET / HEAD / OPTIONS whose ``Origin`` is not ``127.0.0.1:8520``,
   ``localhost:8520``, ``127.0.0.1:5173`` or ``localhost:5173`` → 403 ``허용되지 않은 요청입니다.``.
   These own pages are compared as ``host:port``, the scheme not looked at (as before); an origin
@@ -67,6 +68,7 @@ import hashlib
 import hmac
 import logging
 import os
+import re
 import secrets
 import threading
 from collections import OrderedDict
@@ -122,24 +124,42 @@ DEFAULT_DIST = Path(__file__).resolve().parents[2] / 'frontend' / 'dist'
 PathLike = Union[str, os.PathLike]
 
 
+PORT_DIGITS = re.compile(r'[0-9]{1,5}')
+
+
+def _is_port(text: str) -> bool:
+    """A port as a ``Host`` header carries it: 1 to 65535 in ASCII digits."""
+    return PORT_DIGITS.fullmatch(text) is not None and 1 <= int(text) <= 65535
+
+
 def host_name(header: str) -> str:
     """The host of a ``Host`` header without its port: ``127.0.0.1:8520`` → ``127.0.0.1``,
-    ``[::1]:8520`` → ``[::1]`` (an IPv6 host keeps its brackets). Anything else after the closing
-    bracket leaves the header whole, so it matches no host."""
+    ``[::1]:8520`` → ``[::1]`` (an IPv6 host keeps its brackets). A port must be 1 to 65535 in
+    digits; anything else after the host (``:abc``, ``:@evil.com``, an empty port, a second
+    colon, text after the closing bracket) leaves the header whole, so it matches no host."""
     if header.startswith('['):
         end = header.find(']')
-        if end == -1 or header[end + 1:] and not header[end + 1:].startswith(':'):
+        if end == -1:
             return header
-        return header[:end + 1]
-    return header.split(':')[0]
+        host, rest = header[:end + 1], header[end + 1:]
+    else:
+        host, colon, port = header.partition(':')
+        rest = colon + port
+    if rest and not (rest.startswith(':') and _is_port(rest[1:])):
+        return header
+    return host
 
 
 class HostCheck:
     """The host check: Starlette's ``TrustedHostMiddleware`` with exact names only (no ``*``, no
     ``www.`` redirect), which also reads an IPv6 host in brackets — ``TrustedHostMiddleware`` cuts
-    ``[::1]:8520`` at the first colon, so ``[::1]`` could never be let in. For any other ``Host``
-    it answers as ``TrustedHostMiddleware`` did: a host not in the list, compared exactly, port
-    ignored, is 400 ``Invalid host header`` (plain text)."""
+    ``[::1]:8520`` at the first colon, so ``[::1]`` could never be let in. A request needs exactly
+    one ``Host`` header whose port, if it has one, is 1 to 65535 in digits; for such a header it
+    answers as ``TrustedHostMiddleware`` did: a host not in the list, compared exactly, port
+    ignored, is 400 ``Invalid host header`` (plain text). Two ``Host`` headers or a port that is
+    not one (``127.0.0.1:@evil.com``) is the same 400 — where ``TrustedHostMiddleware`` read the
+    first header up to the first colon and let it in, and ``GET /assets`` then redirected to the
+    host the header named. No browser sends either, so a browser's request gets the old answer."""
 
     def __init__(self, app: ASGIApp, allowed_hosts: Collection[str]) -> None:
         self.app = app
@@ -149,7 +169,8 @@ class HostCheck:
         if scope['type'] not in ('http', 'websocket'):
             await self.app(scope, receive, send)
             return
-        if host_name(Headers(scope=scope).get('host', '')) in self.allowed_hosts:
+        hosts = Headers(scope=scope).getlist('host')
+        if len(hosts) == 1 and host_name(hosts[0]) in self.allowed_hosts:
             await self.app(scope, receive, send)
             return
         await PlainTextResponse('Invalid host header', status_code=400)(scope, receive, send)

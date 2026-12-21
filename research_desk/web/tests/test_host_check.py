@@ -1,14 +1,21 @@
 """web.app's host check (``HostCheck``) and the app ``create_app()`` makes without arguments.
 
 - ``HostCheck`` answers as Starlette's ``TrustedHostMiddleware`` did on the old host list, for
-  every ``Host`` header tried here (status, body and headers, byte for byte): the old check is the
-  reference, run side by side.
+  every well-formed ``Host`` header tried here (status, body and headers, byte for byte): the old
+  check is the reference, run side by side.
+- On purpose it differs from ``TrustedHostMiddleware`` on headers no browser sends: a port that is
+  not 1 to 65535 in digits (``127.0.0.1:abc``, ``127.0.0.1:@evil.com``, ``localhost:``) and more
+  than one ``Host`` header are 400 ``Invalid host header``, where ``TrustedHostMiddleware`` cut at
+  the first colon and read the first header only — which let ``Host: 127.0.0.1:@evil.com`` through
+  to ``GET /assets``, whose redirect is built from the ``Host`` header (an open redirect).
 - It also reads an IPv6 host in brackets: ``[::1]:8520`` is the host ``[::1]``, let in only when
   the list has it (the ``web`` command adds it; ``create_app()`` does not).
 - ``create_app()`` without arguments: the old hosts, the old origins on 8520 and 5173, no login —
   whatever ``WEB_*`` setting is in the environment (making the app reads none).
 """
 from __future__ import annotations
+
+import base64
 
 import pytest
 from fastapi.testclient import TestClient
@@ -23,8 +30,13 @@ from .fakes import FORBIDDEN, INDEX_HTML, UNDO_UNKNOWN
 UNDO = '/api/review/undo/unknown'
 HOSTS = ['127.0.0.1', '127.0.0.1:8520', 'localhost', 'localhost:5173', 'testserver', 'testserver:80',
          'LOCALHOST', 'Localhost:8520', 'example.com', 'example.com:80', '', ':8520', '127.0.0.1.evil.com',
-         'localhost.', 'www.localhost', '127.0.0.1:abc', '127.0.0.1:8520:1', '[::1]', '[::1]:8520', '[',
-         '[::1', '[::1]x', ' 127.0.0.1', '127.0.0.2', '0.0.0.0', 'testserver.', None]
+         'localhost.', 'www.localhost', '[::1]', '[::1]:8520', '[', '[::1', '[::1]x', ' 127.0.0.1',
+         '127.0.0.2', '0.0.0.0', 'testserver.', '127.0.0.1:1', '127.0.0.1:65535', 'localhost:08520', None]
+# Changed on purpose (no browser sends them): TrustedHostMiddleware let these in (200), HostCheck
+# answers 400. '127.0.0.1:abc' and '127.0.0.1:8520:1' were in HOSTS, the parity list, before.
+NOT_A_PORT = ['127.0.0.1:abc', '127.0.0.1:8520:1', '127.0.0.1:@evil.com', '127.0.0.1:8520@evil.com',
+              'localhost:80/evil', 'localhost:', '127.0.0.1:0', '127.0.0.1:65536', '127.0.0.1:123456',
+              '127.0.0.1: 80', '127.0.0.1:+80', '127.0.0.1:-1', '127.0.0.1:８０', 'testserver:80 ']
 
 
 async def inner(scope, receive, send):
@@ -32,8 +44,10 @@ async def inner(scope, receive, send):
 
 
 async def answer(app, host) -> tuple:
-    """(status, headers, body) of one GET / with this ``Host`` header (None: no header)."""
-    headers = [] if host is None else [(b'host', host.encode('latin-1'))]
+    """(status, headers, body) of one GET / with this ``Host`` header (None: no header; a list:
+    one header for each)."""
+    hosts = [] if host is None else host if isinstance(host, list) else [host]
+    headers = [(b'host', value.encode('utf-8')) for value in hosts]
     scope = {'type': 'http', 'asgi': {'version': '3.0'}, 'http_version': '1.1', 'method': 'GET',
              'scheme': 'http', 'path': '/', 'raw_path': b'/', 'query_string': b'', 'root_path': '',
              'headers': headers, 'client': ('127.0.0.1', 50000), 'server': ('127.0.0.1', 8520)}
@@ -75,13 +89,80 @@ async def test_the_old_answer_for_another_host_is_400_invalid_host_header():
     assert (b'content-type', b'text/plain; charset=utf-8') in headers
 
 
+@pytest.mark.parametrize('host', NOT_A_PORT)
+async def test_a_port_that_is_not_1_to_65535_in_digits_is_400_on_purpose(host):
+    allowed = ALLOWED_HOSTS + ['[::1]', 'desk.example.com']
+    old = TrustedHostMiddleware(inner, allowed_hosts=allowed)
+    new = HostCheck(inner, allowed_hosts=allowed)
+    status, headers, body = await answer(new, host)
+    assert (status, body) == (400, b'Invalid host header')
+    assert (b'content-type', b'text/plain; charset=utf-8') in headers
+    if host.isascii():
+        assert (await answer(old, host))[0] == 200   # where the old check differed
+
+
+@pytest.mark.parametrize('host', ['[::1]:@evil.com', '[::1]:notaport', '[::1]:', '[::1]:0', '[::1]:65536',
+                                  'desk.example.com:443@attacker.com', 'desk.example.com:@evil.com'])
+async def test_a_bad_port_after_a_listed_ipv6_or_added_host_is_400_too(host):
+    check = HostCheck(inner, allowed_hosts=ALLOWED_HOSTS + ['[::1]', 'desk.example.com'])
+    assert (await answer(check, host))[:3:2] == (400, b'Invalid host header')
+
+
+@pytest.mark.parametrize('hosts', [['127.0.0.1:8520', 'evil.com'], ['evil.com', '127.0.0.1:8520'],
+                                   ['127.0.0.1', '127.0.0.1'], ['localhost', 'localhost:8520']])
+async def test_more_than_one_host_header_is_400_on_purpose(hosts):
+    old = TrustedHostMiddleware(inner, allowed_hosts=ALLOWED_HOSTS)
+    new = HostCheck(inner, allowed_hosts=ALLOWED_HOSTS)
+    assert (await answer(new, hosts))[:3:2] == (400, b'Invalid host header')
+    if hosts[0].startswith(('127.0.0.1', 'localhost')):
+        assert (await answer(old, hosts))[0] == 200   # the old check read the first one only
+
+
+def test_the_assembled_app_refuses_two_host_headers(app):
+    with TestClient(app) as client:
+        response = client.get('/api/health', headers=[('host', '127.0.0.1:8520'), ('host', 'evil.com')])
+    assert (response.status_code, response.text) == (400, 'Invalid host header')
+
+
 @pytest.mark.parametrize('header,host', [
     ('127.0.0.1', '127.0.0.1'), ('127.0.0.1:8520', '127.0.0.1'), ('[::1]', '[::1]'),
     ('[::1]:8520', '[::1]'), ('[2001:db8::1]:443', '[2001:db8::1]'), ('[::1', '[::1'),
-    ('[::1]x', '[::1]x'), ('[::1]:', '[::1]'), ('', ''),
+    ('[::1]x', '[::1]x'), ('', ''), ('127.0.0.1:1', '127.0.0.1'), ('127.0.0.1:65535', '127.0.0.1'),
+    (':8520', ''),
+    # changed on purpose: a port that is not 1 to 65535 in digits leaves the header whole, so it
+    # matches no host ('[::1]:' was '[::1]' before)
+    ('[::1]:', '[::1]:'), ('[::1]:@evil.com', '[::1]:@evil.com'), ('127.0.0.1:abc', '127.0.0.1:abc'),
+    ('127.0.0.1:@evil.com', '127.0.0.1:@evil.com'), ('127.0.0.1:0', '127.0.0.1:0'),
+    ('127.0.0.1:65536', '127.0.0.1:65536'), ('127.0.0.1:８０', '127.0.0.1:８０'), ('localhost:', 'localhost:'),
+    ('127.0.0.1:8520:1', '127.0.0.1:8520:1'),
 ])
 def test_host_names(header, host):
     assert host_name(header) == host
+
+
+# ── the redirect of /assets is built from the Host header ────────────────────
+
+PASSWORD = 'correct horse battery'
+
+
+def test_the_assets_redirect_cannot_be_sent_to_another_host(dist):
+    """``GET /assets`` (no slash) is a 307 to ``/assets/`` whose ``Location`` Starlette builds from
+    the ``Host`` header: ``Host: desk.example.com:@evil.com`` made it ``http://desk.example.com:@
+    evil.com/assets/`` — a page on evil.com. Such a header is 400 now, with or without a login."""
+    entry = access.parse_hash(access.hash_password(PASSWORD))
+    token = base64.b64encode(f'kim:{PASSWORD}'.encode()).decode()
+    login_app = create_app(dist=dist, allowed_hosts=ALLOWED_HOSTS + ['desk.example.com'], users={'kim': entry})
+    with TestClient(login_app, follow_redirects=False) as client:
+        evil = client.get('/assets', headers={'host': 'desk.example.com:@evil.com',
+                                              'authorization': f'Basic {token}'})
+        good = client.get('/assets', headers={'host': 'desk.example.com', 'authorization': f'Basic {token}'})
+    assert (evil.status_code, evil.text) == (400, 'Invalid host header')
+    assert 'location' not in evil.headers
+    assert (good.status_code, good.headers['location']) == (307, 'http://desk.example.com/assets/')
+    with TestClient(create_app(dist=dist), follow_redirects=False) as client:
+        evil = client.get('/assets', headers={'host': '127.0.0.1:@evil.com'})
+    assert (evil.status_code, evil.text) == (400, 'Invalid host header')
+    assert 'location' not in evil.headers
 
 
 async def test_an_ipv6_host_in_brackets_is_let_in_when_listed():
