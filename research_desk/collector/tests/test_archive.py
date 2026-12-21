@@ -364,6 +364,34 @@ def test_a_failed_upload_is_a_problem_without_secrets(capsys, reports, storage, 
     no_names(json.dumps(report, ensure_ascii=False) + err, REMOTE_SECRETS)
 
 
+@pytest.mark.parametrize('error', [PermissionError(13, 'Access is denied'),
+                                   FileNotFoundError(2, 'No such file or directory')],
+                         ids=['locked', 'gone'])
+def test_a_file_that_cannot_be_read_while_uploading_is_its_own_problem(capsys, reports, storage,
+                                                                      bucket, monkeypatch, error):
+    """The file was read for its hashes, then locked or removed before the PUT opened it: that
+    file is ``read_failed``, the others are still uploaded and the report is still printed."""
+    for rid in range(1, 5):
+        add(reports, storage, rid, f'{rid}_a.pdf')
+    real = pdfstore.put_file
+
+    def put_file(name, path, md5=None):
+        if name == '2_a.pdf':
+            raise error
+        return real(name, path, md5=md5)
+
+    monkeypatch.setattr(pdfstore, 'put_file', put_file)
+    code, report, err = run(capsys, 'push', '--concurrency', '1')
+    assert code == 1
+    assert report['uploaded'] == 3 and report['problem_total'] == 1
+    assert report['problems']['read_failed'] == 1 and report['problems']['upload_failed'] == 0
+    (example,) = report['examples']['read_failed']
+    assert example['id'] == 2 and example['error'].startswith(type(error).__name__ + ': ')
+    assert report['stopped'] is None and report['interrupted'] is False
+    assert sorted(bucket.objects) == ['pdf/1_a.pdf', 'pdf/3_a.pdf', 'pdf/4_a.pdf']
+    assert '마치지 못했습니다' not in err
+
+
 def test_push_stops_after_failures_in_a_row(capsys, reports, storage, bucket, monkeypatch):
     monkeypatch.setattr(archive, 'MAX_FAILURES_IN_A_ROW', 3)
     for rid in range(1, 41):

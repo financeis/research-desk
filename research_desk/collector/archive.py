@@ -436,6 +436,8 @@ def push(args: argparse.Namespace, report: Report, progress: Progress) -> None:
             pdfstore.put_file(row.name, row.path, md5=md5)
         except pdfstore.StorageUnavailable as exc:
             return ('upload_failed', str(exc))
+        except OSError as exc:      # the file was locked or removed after it was read: its problem
+            return ('read_failed', _error_text(exc))
         return ('uploaded', reason, size)
 
     def record(row: Row, result) -> None:
