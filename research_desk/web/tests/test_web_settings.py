@@ -4,7 +4,8 @@
   ``[::1]``) plus the dev server's, nothing added, no login. An empty value counts as unset.
 - Closed by default: without ``WEB_AUTH_USERS``, a ``WEB_HOST`` that is not loopback, an added
   host or an added origin refuses (one Korean line on stderr, 4, nothing served, uvicorn never
-  called); with users the same settings start, with the login on.
+  called — and, in a fresh process, neither uvicorn, FastAPI, Starlette nor the app module
+  loaded); with users the same settings start, with the login on.
 - Every entry is checked: a malformed, duplicate or weak-parameter user entry refuses (position
   named, no hash shown); ``*`` refused in hosts and origins; empty items refused; hosts and
   origins of the wrong shape refused; ``WEB_PORT`` not a whole number from 1 to 65535 is a Python
@@ -18,11 +19,16 @@ from __future__ import annotations
 import argparse
 import importlib
 import logging
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 import uvicorn
 from fastapi.testclient import TestClient
 
+import research_desk
 from research_desk.web import access
 from research_desk.web import app as app_module
 from research_desk.web import server
@@ -32,6 +38,8 @@ from research_desk.web.server import register, serve
 from research_desk.web.settings import WebSettingsError, build
 
 from .fakes import FORBIDDEN, UNDO_UNKNOWN
+
+REPOSITORY = Path(research_desk.__file__).resolve().parent.parent
 
 PASSWORD = 'correct horse battery'
 UNDO = '/api/review/undo/unknown'
@@ -319,6 +327,34 @@ def test_serve_refuses_before_loading_the_server(served, monkeypatch, capsys):
     monkeypatch.setattr(app_module, 'create_app', lambda *a, **k: pytest.fail('no app on a refusal'))
     set_env(monkeypatch, WEB_HOST='0.0.0.0')
     assert serve(parse(['web'])) == 4
+
+
+REFUSING = """
+import sys
+from research_desk.core import settings
+settings.ENV_FILE_ENABLED = False   # never this PC's real .env
+from research_desk.cli import main
+code = main(['web'])
+loaded = sorted(name for name in sys.modules
+                if name.split('.')[0] in ('fastapi', 'uvicorn', 'starlette') or name == 'research_desk.web.app')
+print('loaded:' + ','.join(loaded))
+sys.exit(code)
+"""
+
+
+def test_in_a_fresh_process_a_refusal_loads_neither_uvicorn_nor_the_app(tmp_path):
+    """This module imports uvicorn and the app itself, so only a fresh process shows what the
+    refusal loads: moving ``import uvicorn`` or ``from .app import create_app`` above
+    ``web_settings.read()`` fails here. The process reads no .env (switched off before the command
+    runs), gets a hand-built environment and runs in an empty folder."""
+    environment = {name: os.environ[name] for name in ('SYSTEMROOT', 'PATH', 'TEMP', 'TMP') if name in os.environ}
+    environment.update(PYTHONIOENCODING='utf-8', PYTHONPATH=str(REPOSITORY), WEB_HOST='0.0.0.0')
+    result = subprocess.run([sys.executable, '-c', REFUSING], cwd=tmp_path, env=environment, capture_output=True,
+                            text=True, encoding='utf-8', timeout=300)
+    assert result.returncode == 4, result.stderr
+    assert result.stdout == 'loaded:\n'
+    assert result.stderr.startswith(server.NOT_STARTED) and 'WEB_HOST가 루프백 주소가 아님' in result.stderr
+    assert result.stderr.count('\n') == 1
 
 
 def test_serve_with_users_starts_with_the_login(served, monkeypatch, kim_entry):
