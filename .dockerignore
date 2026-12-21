@@ -1,0 +1,35 @@
+# What Docker may read while building the web server image (Dockerfile).
+# Everything is left out first, then only what the image needs is let back in. The last line
+# that matches a path decides, so the "never" list below wins over the folders let back in.
+
+*
+!research_desk/
+!frontend/
+!docs/stock_data/
+!requirements.txt
+!requirements-workspace.txt
+
+# Never, wherever it sits: secrets, Telegram sessions, user data, local tools, build output.
+.env*
+**/.env*
+sessions/
+**/*.session
+**/*.session-journal
+reports/
+backups/
+kis_devlp.yaml
+**/kis_devlp.yaml
+.git
+**/.git
+.venv
+**/.venv
+**/node_modules
+frontend/dist
+.dryforge
+**/.dryforge
+*.xlsx
+**/*.xlsx
+**/*.pdf
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache

@@ -142,6 +142,28 @@
 - `push`는 파일의 SHA-256이 DB와 다르면 올리지 않는다(`hash_mismatch`). 파일이 바뀐 이유를 알기 전에는 손으로 올리지 않는다.
 - 보관소를 켠 PC의 저장 폴더는 캐시라서, 그 PC에서 `pdfs audit`을 돌리면 아직 받지 않은 파일이 모두 `missing`으로 나온다. `audit`은 원본 PC에서 쓴다.
 
+## 웹 서버 컨테이너 (Docker)
+
+웹앱만 컨테이너로 돌릴 수 있다. 수집(`collect`)·분류(`tag`)·매일 주가·수급 갱신·유사도 계산은 지금처럼 PC에서 돈다 — 컨테이너는 같은 DB와 원격 PDF 보관소를 읽고 쓰는 "창구"일 뿐이다. 파일은 저장소 맨 위의 `Dockerfile`(화면 빌드 + 파이썬, 관리자 권한 없는 사용자 `desk`로 실행), `compose.yaml`(실행 설정), `.dockerignore`(키·세션·PDF·백업이 이미지에 들어가지 않게 막는 목록).
+
+컨테이너용 `.env`에 꼭 있어야 하는 것:
+- `WEB_AUTH_USERS`. 컨테이너 안의 서버는 모든 주소(`0.0.0.0`)에서 듣기 때문에 로그인이 없으면 켜지지 않는다(종료 코드 4, `docker compose logs web`에 `웹 서버를 켜지 않았습니다. 이유: …`). 이때 재시작 설정 때문에 같은 문장이 간격을 두고 되풀이된다 — `.env`를 고치고 `docker compose up -d`.
+- API 분석 모델. `LLM_MODEL_PHASE2=codex:…`는 컨테이너에 codex CLI가 없어 분석·비교가 "쓸 수 없습니다"가 된다. `gpt-6-luna` 같은 API 모델과 그 키(`OPENAI_API_KEY` 등)를 넣는다.
+- 원격 PDF 보관소(`STORAGE_REMOTE=s3`와 `STORAGE_S3_*`, 위 "원격 PDF 보관소로 옮기기"). 컨테이너에는 PC의 PDF 폴더가 없다. 받아 온 PDF는 볼륨 `pdf-cache`에 캐시로 남는다.
+- `SUPABASE_URL`·`SUPABASE_SERVICE_KEY`. 웹은 DB 직접 연결(`SUPABASE_DB_URL`)을 쓰지 않는다.
+- PC의 `.env`를 그대로 쓰지 말고 컨테이너용을 따로 만드는 편이 낫다: `.env`의 모든 값이 컨테이너 환경에 들어가므로(`docker inspect`로 보인다) 웹에 필요 없는 키(텔레그램·KIS·DB 직접 연결)는 빼 둔다.
+- `WEB_HOST`·`WEB_PORT`·`STORAGE_BASE_DIR`·`FAVORITES_PATH`·`KRX_CSV_PATH`는 `compose.yaml`이 정한다(`.env`보다 우선).
+
+실행과 확인:
+- 켜기: `docker compose up -d --build`. 코드·화면·종목표를 바꾼 뒤에도 같은 명령이다(셋 다 이미지 안에 들어 있다).
+- 상태: `docker compose ps`가 `healthy`면 정상(`/api/health`를 30초마다 본다). 설치 점검: `docker compose run --rm web python -m research_desk doctor --profile web`.
+- 로그: `docker compose logs -f web`(쓰기 요청과 로그인 실패 줄 포함).
+- 끄기: `docker compose down`. 볼륨(`pdf-cache`, 관심 기업 파일이 든 `favorites`)은 남는다. `down -v`는 관심 기업까지 지운다.
+- PC의 관심 기업을 가져가려면 켠 뒤 한 번: `docker compose cp <PC의 favorites.json> web:/data/favorites/favorites.json`.
+
+접속:
+- 포트는 이 PC의 `127.0.0.1:8520`에만 열린다. 다른 기기는 앞단의 HTTPS(터널·리버스 프록시)를 거쳐서만 들어오게 한다 — 로그인 비밀번호가 요청마다 그대로 실려 가므로 HTTPS는 반드시 앞단에서 끝낸다(`docs/security.md`의 "다른 기기에서 접속"). 그 도메인을 `WEB_ALLOWED_HOSTS`·`WEB_ALLOWED_ORIGINS`에 넣는다.
+
 ## 운영 원칙 (위반 금지)
 
 ### 1. `MAX_CONCURRENT_LLM=2`가 분류의 운영 천장이다
@@ -298,7 +320,7 @@ python -m research_desk peers inspect
 | `WEB_PORT` | web | 8520 | 웹 서버 포트(1~65535). 정수가 아니거나 범위 밖이면 파이썬 오류로 1. 바꾸면 이 서버가 받는 자기 출처도 그 포트로 바뀐다(80·443이면 브라우저가 포트를 빼고 보내는 출처도 맞는다. 개발 서버 5173은 그대로 — 단 로그인이 켜져 있으면 5173 화면은 쓰기를 못 한다) |
 | `WEB_ALLOWED_HOSTS` | web | 없음 | 더 받을 `Host` 이름, 쉼표로 나눔(예: `desk.example.com`). HTTPS 터널·프록시의 도메인을 넣는다. 포트·`http://` 없이, IPv6는 `[::1]`처럼 대괄호 안(영역 표시 `%eth0` 없이). 끝에 점을 찍거나(`desk.example.com.`) 공백·한글이 있으면 받지 않는다. `*`는 받지 않는다. 하나라도 있으면 `WEB_AUTH_USERS`가 있어야 켜진다 |
 | `WEB_ALLOWED_ORIGINS` | web | 없음 | 쓰기 요청을 더 받을 출처, 쉼표로 나눔(예: `https://desk.example.com`). 스킴·호스트·포트까지 맞아야 한다 — `https://`만 넣으면 같은 호스트의 `http://`는 403. 경로·`?`·`#` 없이, 포트는 1~65535(빈 `:`는 안 됨), 호스트는 `WEB_ALLOWED_HOSTS`와 같은 규칙. `*`는 받지 않는다. 하나라도 있으면 `WEB_AUTH_USERS`가 있어야 켜진다. 이 PC가 아닌 `http://` 출처는 켤 때 주의 한 줄이 나온다 |
-| `FAVORITES_PATH` | web | `~/.review_viewer/favorites.json` | 관심 기업 파일(`{"stocks": [...]}`). 비워 두면 웹앱을 켠 사용자의 홈 폴더의 기본 파일. 맨 앞 `~`는 홈 폴더, 상대 경로는 현재 폴더 기준. 바꾸면 웹 서버를 다시 켜야 반영되고, 옛 파일은 옮겨 주지 않는다(옛 관심 기업을 쓰려면 파일을 새 경로로 복사한다). 컨테이너처럼 홈 폴더가 사라질 수 있는 곳에서는 남는 저장 공간 위의 파일로 정한다 |
+| `FAVORITES_PATH` | web | `~/.review_viewer/favorites.json` | 관심 기업 파일(`{"stocks": [...]}`). 비워 두면 웹앱을 켠 사용자의 홈 폴더의 기본 파일. 맨 앞 `~`는 홈 폴더, 상대 경로는 현재 폴더 기준. 바꾸면 웹 서버를 다시 켜야 반영되고, 옛 파일은 옮겨 주지 않는다(옛 관심 기업을 쓰려면 파일을 새 경로로 복사한다). 컨테이너처럼 홈 폴더가 사라질 수 있는 곳에서는 남는 저장 공간 위의 파일로 정한다(`compose.yaml`은 볼륨 위의 `/data/favorites/favorites.json`, 위 "웹 서버 컨테이너") |
 | `WEB_AUTH_USERS` | web | 없음(로그인 없음) | 웹 로그인 사용자 `이름:해시`, 여러 명은 쉼표로 한 줄에. 항목은 `python -m research_desk web --hash-password <이름>`으로 만든다. 있으면 `/api/health`를 뺀 모든 주소가 이름·비밀번호를 묻는다. 항목 하나라도 틀리면 서버가 켜지지 않는다(4). 바꾸면 웹 서버를 다시 켜야 반영된다. 해시도 비밀 값처럼 다룬다(docs/security.md) |
 
 숫자 설정(`PRICES_*`, `FLOWS_*`, `PEERS_*`, `WEB_PORT`)이 숫자가 아니면 그 명령은 준비 문제(4)가 아니라 파이썬 오류(1)로 끝난다. 웹 설정(`WEB_*`)은 `web` 명령이 켤 때 한 번 읽는다 — 바꾸면 웹 서버를 다시 켠다.

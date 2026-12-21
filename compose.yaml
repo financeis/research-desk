@@ -1,0 +1,33 @@
+# Research Desk web server in a container (docs/operations.md, "웹 서버 컨테이너").
+# Only the web server runs here. Collection, tagging and the daily price/flow jobs stay on the PC.
+#
+#   docker compose up -d --build
+#
+# .env must hold WEB_AUTH_USERS: the server listens on every address inside the container, so it
+# does not start without a login (exit 4). Analysis needs an API model (LLM_MODEL_PHASE2 such as
+# gpt-6-luna, not codex:...) - there is no codex CLI in the container. HTTPS is terminated in
+# front of this port (a tunnel or a reverse proxy); the port itself opens only on this PC.
+name: research-desk
+
+services:
+  web:
+    build: .
+    image: research-desk-web
+    env_file: .env
+    # These win over .env: a PC .env holds PC paths and the loopback address.
+    environment:
+      WEB_HOST: "0.0.0.0"
+      WEB_PORT: "8520"
+      STORAGE_BASE_DIR: /data/reports
+      FAVORITES_PATH: /data/favorites/favorites.json
+      KRX_CSV_PATH: /app/docs/stock_data/KRX_stocks_data.csv
+    volumes:
+      - pdf-cache:/data/reports
+      - favorites:/data/favorites
+    ports:
+      - "127.0.0.1:8520:8520"
+    restart: unless-stopped
+
+volumes:
+  pdf-cache:
+  favorites:
