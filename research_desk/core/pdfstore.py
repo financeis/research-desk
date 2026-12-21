@@ -102,6 +102,13 @@ PIECE_BYTES = 64 * 1024           # one read of a download body
 _QUIET_LOGGERS = ("boto3", "botocore", "urllib3", "s3transfer")
 _clock = time.monotonic           # tests move it
 
+# Windows refuses ``os.replace`` while another process holds the target open without letting it
+# be deleted (an antivirus scan, the indexer, a PDF viewer): tried this many times, waiting
+# REPLACE_WAITS_S between tries (0.75 s in all), before the download counts as failed.
+REPLACE_TRIES = 5
+REPLACE_WAITS_S = (0.05, 0.1, 0.2, 0.4)
+_sleep = time.sleep               # tests record it
+
 # ── texts ────────────────────────────────────────────────────────────────────
 CONFIG_PREFIX = "PDF 보관소 설정 오류: "
 REMOTE_UNKNOWN = "STORAGE_REMOTE는 비워 두거나 s3여야 합니다"
@@ -500,18 +507,20 @@ def _fetch(remote: RemoteSettings, name: str, target: Path, *, purpose: str) -> 
     """Download into a temporary ``~<12 hex>.part`` beside ``target``, then ``os.replace``.
 
     The size must be the object's ContentLength and, for a single-PUT object, the md5 its ETag.
-    Any failure removes the temporary file and leaves ``target`` as it was. When ``os.replace``
-    is refused (Windows: another reader holds the file) and ``target`` is already there with the
-    same size, that file is kept. ``purpose``: the client, and for CACHE the CACHE_DEADLINE_S.
+    Any failure removes the temporary file and leaves ``target`` as it was. ``os.replace``
+    refused (Windows: another process holds ``target``) is tried REPLACE_TRIES times; still
+    refused, a cache file (CACHE) already there with exactly the downloaded bytes (size and md5)
+    is kept — another reader finished the same object first. ``download_to`` (BULK) never keeps a
+    file it did not write. ``purpose``: the client, and for CACHE the CACHE_DEADLINE_S.
     """
     target.parent.mkdir(parents=True, exist_ok=True)
     temp = target.parent / f"~{secrets.token_hex(6)}.part"
     try:
-        size = _download(remote, name, temp, purpose)
+        size, md5_hex = _download(remote, name, temp, purpose)
         try:
-            os.replace(temp, target)
+            _replace(temp, target)
         except PermissionError:
-            if not (target.is_file() and target.stat().st_size == size):
+            if not (purpose == CACHE and _same_file(target, size, md5_hex)):
                 raise
         logger.debug("downloaded from the remote store: %s (%d bytes)", name, size)
         return size
@@ -522,7 +531,29 @@ def _fetch(remote: RemoteSettings, name: str, target: Path, *, purpose: str) -> 
             logger.warning("could not remove a temporary download file: %s", temp.name)
 
 
-def _download(remote: RemoteSettings, name: str, temp: Path, purpose: str) -> int:
+def _replace(source: Path, target: Path) -> None:
+    """``os.replace``, tried again after a short wait while Windows refuses it."""
+    for wait in (*REPLACE_WAITS_S[:REPLACE_TRIES - 1], None):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if wait is None:
+                raise
+        _sleep(wait)
+
+
+def _same_file(path: Path, size: int, md5_hex: str) -> bool:
+    """Whether ``path`` is a file of exactly ``size`` bytes with md5 ``md5_hex`` (False when it
+    cannot be read)."""
+    try:
+        return path.is_file() and path.stat().st_size == size and file_md5(path).hex() == md5_hex
+    except OSError:
+        return False
+
+
+def _download(remote: RemoteSettings, name: str, temp: Path, purpose: str) -> tuple[int, str]:
+    """Write the object to ``temp``: (its size, its md5 in hex), checked against the response."""
     from research_desk.core import pdf
 
     started = _clock()
@@ -561,7 +592,7 @@ def _download(remote: RemoteSettings, name: str, temp: Path, purpose: str) -> in
         raise _unavailable(remote, "get_object", reason=SHORT_DOWNLOAD)
     if "-" not in etag and etag != digest.hexdigest():
         raise _unavailable(remote, "get_object", reason=CORRUPT_DOWNLOAD)
-    return size
+    return size, digest.hexdigest()
 
 
 def _close(body) -> None:

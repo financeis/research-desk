@@ -275,7 +275,7 @@
 - `SUPABASE_DB_URL is required` (4)
 - 발행처 사전을 못 읽음·사전 규칙 위반: `발행처 사전을 읽을 수 없습니다: <이유>` (4)
 - `--unreadable`인데 분류 모델(`LLM_MODEL_DEFAULT`)이 그림을 못 받음: `지금 분류 모델 <모델>은(는) 그림을 받지 못해 --unreadable 행을 되돌려도 다시 못 읽음이 됩니다. LLM_MODEL_DEFAULT를 그림을 받는 모델로 바꾼 뒤 다시 실행하세요.` (4)
-- `--unreadable`인데 원격 PDF 보관소 설정이 틀림: `PDF 보관소 설정 오류: <이유>` (4, `tag run`과 같은 문구). 1쪽 확인 중 보관소에 닿지 못하면 DB에 닿은 뒤라 `tag requeue를 마치지 못했습니다: StorageUnavailable: <이유>` (1, 아무것도 바꾸지 않음)
+- `--unreadable`인데 원격 PDF 보관소 설정이 틀림: `PDF 보관소 설정 오류: <이유>` (4, `tag run`과 같은 문구). 1쪽 확인 중 보관소에 닿지 못하거나 받은 파일을 PDF 폴더에 쓰지 못하면 DB에 닿은 뒤라 `tag requeue를 마치지 못했습니다: <예외 이름>: <이유>` (1, 아무것도 바꾸지 않음. 예외 이름은 `StorageUnavailable`·`PermissionError`·`OSError` 등)
 - `--apply`인데 프로세스 목록을 못 읽음: `프로세스 목록을 읽을 수 없어 실행 중인 작업을 확인하지 못했습니다. 아무것도 바꾸지 않았습니다: <이유>` (4)
 - `--apply`인데 이 PC에서 작업이 돌고 있음: `실행 중인 작업이 있어 아무것도 바꾸지 않았습니다. 다음을 끈 뒤 다시 실행하세요: <작업> PID <번호>` (1 — 그 작업이 끝나거나 꺼지면 풀리는 상태) — 작업 이름은 `백필(run-batches.ps1 또는 research_desk tag run)`, `재처리(research_desk tag escalate)`, `수집(research_desk collect)`, `웹앱(research_desk web)`이고, 여럿이면 ` / `로 잇는다.
 

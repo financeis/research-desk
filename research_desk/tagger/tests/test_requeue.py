@@ -1070,6 +1070,41 @@ def test_the_first_page_check_raises_store_problems_instead_of_saying_no_page(ta
         REAL_FIRST_PAGE_RENDERS("2026/05/ok.pdf")
 
 
+@pytest.mark.parametrize("error", [PermissionError(13, "Access is denied"),
+                                   OSError(28, "No space left on device")],
+                         ids=["replace-refused", "disk-full"])
+def test_the_first_page_check_raises_a_cache_write_failure(tagger_env, tmp_path, monkeypatch, error):
+    """A PDF that cannot be written to the storage folder says nothing about its page 1: not
+    "does not render" (the row would be picked again on every run)."""
+    from research_desk.core import pdfstore
+    from research_desk.core.tests.fake_s3 import remote_store
+    tagger_env.setenv("STORAGE_BASE_DIR", str(tmp_path / "reports"))
+    bucket = remote_store(tagger_env)
+    make_pdf(tmp_path / "made.pdf")
+    bucket.store("pdf/2026/05/ok.pdf", (tmp_path / "made.pdf").read_bytes())
+
+    def fails(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(pdfstore, "_fetch", fails)
+    with pytest.raises(type(error)):
+        REAL_FIRST_PAGE_RENDERS("2026/05/ok.pdf")
+
+
+def test_the_first_page_check_still_says_no_for_a_broken_or_odd_file(tagger_env, tmp_path):
+    from research_desk.core.tests.fake_s3 import remote_store
+    storage = tmp_path / "reports"
+    tagger_env.setenv("STORAGE_BASE_DIR", str(storage))
+    bucket = remote_store(tagger_env)
+    bucket.store("pdf/2026/05/broken.pdf", b"%PDF-1.4 not really")
+    bucket.store("pdf/2026/05/empty.pdf", b"")
+    assert REAL_FIRST_PAGE_RENDERS("2026/05/broken.pdf") is False      # downloaded, not drawn
+    assert REAL_FIRST_PAGE_RENDERS("2026/05/empty.pdf") is False
+    assert REAL_FIRST_PAGE_RENDERS("2026/05/a\x00b.pdf") is False      # a name no path can hold
+    tagger_env.setenv("STORAGE_REMOTE", "")
+    assert REAL_FIRST_PAGE_RENDERS("2026/05/a\x00b.pdf") is False      # as on master
+
+
 @pytest.mark.parametrize("apply", [False, True], ids=["preview", "apply"])
 def test_a_pdf_store_that_cannot_be_reached_stops_unreadable_with_1(env, table, pages, backups, capsys,
                                                                     monkeypatch, apply):

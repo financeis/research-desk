@@ -661,6 +661,84 @@ def test_a_refused_replace_without_a_good_file_fails(s3, storage, monkeypatch):
     assert _leftovers(storage) == []
 
 
+@pytest.fixture
+def naps(monkeypatch):
+    """The waits between ``os.replace`` tries, recorded instead of slept."""
+    slept = []
+    monkeypatch.setattr(pdfstore, "_sleep", slept.append, raising=False)
+    return slept
+
+
+def test_a_refused_replace_is_tried_again_after_short_waits(s3, storage, monkeypatch, naps):
+    """Windows refuses the swap while an antivirus scan or an indexer holds the file for a
+    moment: the download is not thrown away for that."""
+    s3.store("pdf/a.pdf", b"%PDF the full content")
+    real_replace = pdfstore.os.replace
+    tries = []
+
+    def replace(source, target):
+        tries.append(1)
+        if len(tries) < 3:
+            raise PermissionError(13, "Access is denied")
+        real_replace(source, target)
+
+    monkeypatch.setattr(pdfstore.os, "replace", replace)
+    assert pdfstore.local_pdf("a.pdf") == (storage / "a.pdf").resolve()
+    assert (storage / "a.pdf").read_bytes() == b"%PDF the full content"
+    assert len(tries) == 3 and len(naps) == 2 and all(0 < wait <= 0.5 for wait in naps)
+    assert _leftovers(storage) == []
+
+
+def test_a_replace_refused_every_time_gives_up_after_a_few_tries(s3, storage, monkeypatch, naps):
+    s3.store("pdf/a.pdf", b"%PDF the full content")
+    tries = []
+
+    def replace(source, target):
+        tries.append(1)
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(pdfstore.os, "replace", replace)
+    with pytest.raises(PermissionError):
+        pdfstore.local_pdf("a.pdf")
+    assert len(tries) == pdfstore.REPLACE_TRIES and len(naps) == pdfstore.REPLACE_TRIES - 1
+    assert sum(naps) < 1.0
+    assert not (storage / "a.pdf").exists() and _leftovers(storage) == []
+
+
+def test_a_refused_replace_never_keeps_a_file_of_the_same_size_but_other_content(s3, storage,
+                                                                                monkeypatch, naps):
+    data = b"%PDF the true content"
+    s3.store("pdf/a.pdf", data)
+    evil = b"%PDF the fake content"
+    assert len(evil) == len(data)
+
+    def replace(source, target):
+        Path(target).write_bytes(evil)      # a file of the same size took the place
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(pdfstore.os, "replace", replace)
+    with pytest.raises(PermissionError):
+        pdfstore.local_pdf("a.pdf")
+    assert _leftovers(storage) == []
+
+
+def test_download_to_never_keeps_a_file_it_did_not_write(s3, tmp_path, monkeypatch, naps):
+    """A verify sample must be the bytes just downloaded: no "already there" shortcut."""
+    data = b"%PDF sample"
+    s3.store("pdf/a.pdf", data)
+    target = tmp_path / "samples" / "one.pdf"
+    target.parent.mkdir()
+    target.write_bytes(data)
+
+    def replace(source, target):
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(pdfstore.os, "replace", replace)
+    with pytest.raises(PermissionError):
+        pdfstore.download_to("a.pdf", target)
+    assert [p.name for p in target.parent.iterdir()] == ["one.pdf"]
+
+
 def test_download_to_writes_a_given_place(s3, tmp_path):
     s3.store("pdf/a b+c.pdf", b"%PDF sample")
     target = tmp_path / "samples" / "one.pdf"

@@ -49,7 +49,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
-from research_desk.core import llm, pdfstore
+from research_desk.core import llm, pdf, pdfstore
 from research_desk.domain.reports import pending_reset_shape
 from research_desk.tagger import sql, vocabulary
 from research_desk.tagger.vocabulary import PublisherDictionary, PublisherDictionaryError, filename_tag
@@ -259,18 +259,19 @@ def first_page_renders(file_path: Optional[str]) -> bool:
     tagger's dpi, smaller when over the AI limits), so a row picked here is one the
     tagger will really read from a picture. The file is found through
     ``core.pdfstore.local_pdf`` (downloaded first when the remote PDF store is on). No path,
-    outside the storage folder, missing (here and in the store), broken, no page, too big at
-    every tried dpi — False. A wrong store setting (``StorageConfigError``) or a store that
-    cannot be reached (``StorageUnavailable``) is raised: it says nothing about the page.
+    outside the storage folder, missing (here and in the store), a name no path can hold (a NUL
+    character: ``ValueError``, as on master), broken, no page, too big at every tried dpi —
+    False (``render_page_images`` turns every drawing failure into ``[]``). Anything else is
+    raised, since it says nothing about the page: a wrong store setting (``StorageConfigError``),
+    a store that cannot be reached (``StorageUnavailable``), a download that cannot be written
+    to the storage folder (``OSError``: a refused replace, a full disk).
     """
     if not file_path:
         return False
     from research_desk.tagger.nodes import extract_pdf
     try:
         path = pdfstore.local_pdf(file_path)
-    except (pdfstore.StorageConfigError, pdfstore.StorageUnavailable):
-        raise
-    except Exception:   # PDFNotFound, or a path the file system refuses: as before
+    except (pdf.PDFNotFound, ValueError):
         return False
     return bool(extract_pdf.render_page_images(path))
 
