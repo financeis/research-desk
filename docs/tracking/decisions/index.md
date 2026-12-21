@@ -30,3 +30,6 @@
 | [0026](0026-prices-keep-a-year-of-adjusted-closes.md) | 주가는 1년치 수정 종가 이력을 둔다(0012 일부 대체) | 2026-10-11 |
 | [0027](0027-text-less-pdfs-analyzed-from-page-pictures.md) | 글자 없는 PDF는 분석도 쪽 그림으로 읽는다 | 2026-10-11 |
 | [0028](0028-clear-narratives-citing-a-changed-analysis.md) | 분석 결과가 바뀌거나 지워지면 그 리포트를 앞 문서로 삼은 해석문을 비운다 | 2026-10-11 |
+| [0029](0029-remote-pdf-store-with-the-storage-folder-as-cache.md) | PDF 원본은 원격 보관소에 두고, 저장 폴더는 그 캐시로 쓴다 | 2026-12-21 |
+| [0030](0030-web-closed-by-default-with-basic-login.md) | 웹앱을 바깥에 열려면 로그인이 있어야 하고, 없으면 서버가 켜지지 않는다 | 2026-12-21 |
+| [0031](0031-doctor-command-and-web-only-container.md) | 새 PC 점검은 `doctor` 명령으로 하고, 컨테이너는 웹 서버만 담는다 | 2026-12-21 |
