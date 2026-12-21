@@ -16,7 +16,6 @@ try {
         npm --prefix frontend run build
         if ($LASTEXITCODE -ne 0) { throw 'Frontend build failed.' }
     }
-    Write-Host 'Research Desk: http://127.0.0.1:8520/'
     & $pythonPath -m research_desk web
 } finally {
     Pop-Location

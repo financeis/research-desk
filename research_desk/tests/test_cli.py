@@ -67,7 +67,9 @@ ENV = ('TELEGRAM_API_ID', 'TELEGRAM_API_HASH', 'TELEGRAM_CHANNEL', 'TELEGRAM_CHA
        'PEERS_FISCAL_YEAR', 'PEERS_MAX_CONCURRENT_LLM', 'PEERS_PER_COMPANY_TIMEOUT_S',
        'DART_MONGO_URL', 'DART_MONGO_DB', 'DART_MONGO_COLLECTION',
        # flows
-       'FLOWS_MAX_CALLS_PER_SEC')
+       'FLOWS_MAX_CALLS_PER_SEC',
+       # web
+       'WEB_HOST', 'WEB_PORT', 'WEB_ALLOWED_HOSTS', 'WEB_ALLOWED_ORIGINS', 'WEB_AUTH_USERS')
 
 # spec §13: what ``python -m research_desk`` without a command never loads (a package with its
 # submodules). The commands load these only when they run.

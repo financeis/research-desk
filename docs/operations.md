@@ -39,12 +39,14 @@
 | `python -m research_desk pdfs push` | 저장 폴더의 PDF 가운데 보관소에 없거나 크기·내용 지문(ETag)이 다른 것만 올린다. 올리기 전에 파일의 SHA-256이 DB와 같은지 본다(다르면 올리지 않고 문제로 셈). `--dry-run`(올리지 않고 셈만), `--limit N`(이번에 올릴 파일 수 상한), `--concurrency N`(동시에 올리는 수, 기본 8·최대 32). 다시 돌려도 안전하다(남은 것만 올린다) |
 | `python -m research_desk pdfs verify` | DB의 모든 리포트 행이 보관소에 있는지, 크기가 같은지, 이 PC에 파일이 있으면 ETag가 그 파일의 MD5와 같은지 본다. `--sample N`이면 무작위 N개와 이름이 까다로운 것(`+`·`%`·`&`·`#`·빈칸·풀어 쓴 한글)·가장 큰 것을 임시 폴더로 받아 SHA-256을 DB와 비교한다. 아무것도 쓰지 않는다 |
 
-종료 코드: `collect`는 0 성공 / 1 전체 실패 / 2 일부 실패. `tag`·`stocks`·`prices`·`flows`·`peers`는 0 정상 / 4 준비 문제(아무것도 바꾸지 않았다 — 안내대로 고친 뒤 다시 실행한다. 재시도로는 안 풀린다) / 1 그 밖의 오류. `prices update`·`flows update`는 실행이 `failed`(받지 못한 종목이 20% 초과)여도 1, `flows update`는 주가 갱신이나 다른 수급 갱신이 진행 중이라 시작하지 않았을 때도 1, `peers build`는 `incomplete`·분류 작업 진행 중·다른 빌드 진행 중도 1, `tag requeue --apply`는 이 PC에서 백필·재처리·수집·웹앱이 돌고 있어 거절할 때 1이다(아무것도 바꾸지 않았다 — 그 작업이 끝나거나 끈 뒤 다시 실행한다). `pdfs`는 0 문제 없음 / 1 문제가 하나라도 있음(JSON 보고의 `problems`에 종류별 건수)·Ctrl+C로 중단·올리기가 잇달아 실패해 멈춤·보관소 목록을 못 읽는 등 실행 중 오류 / 4 준비 문제(DB 설정 없음, `push`·`verify`는 보관소 설정이 틀리거나 꺼져 있음). 인자 오류는 모두 2.
+종료 코드: `collect`는 0 성공 / 1 전체 실패 / 2 일부 실패. `web`은 0(Ctrl+C로 끝냄) / 4 서버를 켜지 않음(로그인 없이 바깥에 열리는 설정, 틀린 웹 설정 항목) / 1 `WEB_PORT`가 포트가 아님, `web --hash-password`는 0 / 1 비밀번호가 짧거나 두 번이 다름. `tag`·`stocks`·`prices`·`flows`·`peers`는 0 정상 / 4 준비 문제(아무것도 바꾸지 않았다 — 안내대로 고친 뒤 다시 실행한다. 재시도로는 안 풀린다) / 1 그 밖의 오류. `prices update`·`flows update`는 실행이 `failed`(받지 못한 종목이 20% 초과)여도 1, `flows update`는 주가 갱신이나 다른 수급 갱신이 진행 중이라 시작하지 않았을 때도 1, `peers build`는 `incomplete`·분류 작업 진행 중·다른 빌드 진행 중도 1, `tag requeue --apply`는 이 PC에서 백필·재처리·수집·웹앱이 돌고 있어 거절할 때 1이다(아무것도 바꾸지 않았다 — 그 작업이 끝나거나 끈 뒤 다시 실행한다). `pdfs`는 0 문제 없음 / 1 문제가 하나라도 있음(JSON 보고의 `problems`에 종류별 건수)·Ctrl+C로 중단·올리기가 잇달아 실패해 멈춤·보관소 목록을 못 읽는 등 실행 중 오류 / 4 준비 문제(DB 설정 없음, `push`·`verify`는 보관소 설정이 틀리거나 꺼져 있음). 인자 오류는 모두 2.
 
 ## 웹앱 (Research Desk)
 
 - 빌드와 실행을 한 번에: `powershell -File scripts\start-workspace.ps1`. `frontend/node_modules`가 없으면 `npm ci`, 그다음 `npm run build`, 마지막으로 `python -m research_desk web`. 빌드를 건너뛰려면 `-SkipBuild`.
-- 이미 빌드했으면 `python -m research_desk web`만. 커버리지·검토 화면으로 바로 열려면 `--view market` / `--view review`.
+- 이미 빌드했으면 `python -m research_desk web`만. 커버리지·검토 화면으로 바로 열려면 `--view market` / `--view review`. 첫 줄에 찍히는 주소(기본 `http://127.0.0.1:8520/…`)가 실제로 열린 주소다 — `WEB_HOST`·`WEB_PORT`를 바꾸면 그 값이 나온다.
+- 기본은 이 PC 안에서만, 로그인 없이 열린다. 다른 기기에서 쓰게 하려면 `docs/security.md`의 "다른 기기에서 접속" 순서를 따른다: 사용자마다 `python -m research_desk web --hash-password <이름>`으로 만든 줄을 `WEB_AUTH_USERS`에 넣고, HTTPS 터널·프록시의 도메인을 `WEB_ALLOWED_HOSTS`·`WEB_ALLOWED_ORIGINS`에 넣은 뒤 다시 켠다. 로그인 없이 바깥에 열리는 설정이면 서버가 켜지지 않고 `웹 서버를 켜지 않았습니다. 이유: …`와 종료 코드 4로 끝난다(설정 항목이 하나라도 틀려도 같다).
+- 로그인이 켜져 있으면 브라우저가 처음에 이름·비밀번호 창을 띄운다. 웹 서버 창(stderr)에 쓰기 요청과 로그인 실패가 시각과 함께 한 줄씩 나온다. 오래 남기려면 stderr를 파일로 보낸다.
 - 화면 개발 중에는 `npm --prefix frontend run dev`(5173)를 파이썬 서버와 같이 띄운다. Vite가 `/api`를 8520으로 넘긴다.
 - 서버를 켤 때 `frontend/dist`가 있어야 `/assets`가 연결된다. 빌드 없이 켜면 `/`가 "프론트엔드를 먼저 빌드해 주세요" 503이다 — 빌드 후 서버를 다시 켠다.
 - 한 기능의 준비가 실패하면(DB 설정 없음, 종목표를 못 읽음, 분석 모델 키 없음) 그 기능 화면만 "○○ 기능을 지금 쓸 수 없습니다: 이유"로 막히고 나머지는 동작한다. 빠진 파일을 채우거나 `.env`에 빠진 값을 넣으면 다음 요청에 회복된다. 이미 있던 `.env` 값을 바꾼 것은 서버를 다시 켜야 한다.
@@ -280,8 +282,13 @@ python -m research_desk peers inspect
 | `PEERS_MAX_CONCURRENT_LLM` | peers build | **2** | 빌드 중 AI 동시 호출. 위 운영 원칙 6 |
 | `PEERS_PER_COMPANY_TIMEOUT_S` | peers build | 120 | 회사 하나의 추출(재추출 포함) 시간 한도(초). 넘으면 그 회사는 실패 |
 | `DART_MONGO_URL` / `DART_MONGO_DB` / `DART_MONGO_COLLECTION` | peers build | `mongodb://localhost:27017/` / `FS` / `A001_v2` | 사업보고서 텍스트 MongoDB(읽기만). 별도 저장소의 DART 수집 프로그램이 채운다. 주소에 비밀번호가 들어갈 수 있다 |
+| `WEB_HOST` | web | `127.0.0.1` | 웹 서버를 묶을 주소. `127.0.0.1`·`localhost`·`::1`(루프백)이 아니면 `WEB_AUTH_USERS`가 있어야 켜진다. `0.0.0.0`은 컨테이너 안처럼 앞단 HTTPS 프록시만 그 포트에 닿을 때만 쓴다. IPv6는 대괄호 없이(`::1`) |
+| `WEB_PORT` | web | 8520 | 웹 서버 포트(1~65535). 정수가 아니거나 범위 밖이면 파이썬 오류로 1. 바꾸면 이 서버가 받는 자기 출처도 그 포트로 바뀐다(개발 서버 5173은 그대로) |
+| `WEB_ALLOWED_HOSTS` | web | 없음 | 더 받을 `Host` 이름, 쉼표로 나눔(예: `desk.example.com`). HTTPS 터널·프록시의 도메인을 넣는다. 포트·`http://` 없이, IPv6는 `[::1]`처럼 대괄호 안. `*`는 받지 않는다. 하나라도 있으면 `WEB_AUTH_USERS`가 있어야 켜진다 |
+| `WEB_ALLOWED_ORIGINS` | web | 없음 | 쓰기 요청을 더 받을 출처, 쉼표로 나눔(예: `https://desk.example.com`). 스킴·호스트·포트까지 맞아야 한다 — `https://`만 넣으면 같은 호스트의 `http://`는 403. 경로 없이, `*`는 받지 않는다. 하나라도 있으면 `WEB_AUTH_USERS`가 있어야 켜진다. 이 PC가 아닌 `http://` 출처는 켤 때 주의 한 줄이 나온다 |
+| `WEB_AUTH_USERS` | web | 없음(로그인 없음) | 웹 로그인 사용자 `이름:해시`, 여러 명은 쉼표로 한 줄에. 항목은 `python -m research_desk web --hash-password <이름>`으로 만든다. 있으면 `/api/health`를 뺀 모든 주소가 이름·비밀번호를 묻는다. 항목 하나라도 틀리면 서버가 켜지지 않는다(4). 바꾸면 웹 서버를 다시 켜야 반영된다. 해시도 비밀 값처럼 다룬다(docs/security.md) |
 
-숫자 설정(`PRICES_*`, `FLOWS_*`, `PEERS_*`)이 숫자가 아니면 그 명령은 준비 문제(4)가 아니라 파이썬 오류(1)로 끝난다.
+숫자 설정(`PRICES_*`, `FLOWS_*`, `PEERS_*`, `WEB_PORT`)이 숫자가 아니면 그 명령은 준비 문제(4)가 아니라 파이썬 오류(1)로 끝난다. 웹 설정(`WEB_*`)은 `web` 명령이 켤 때 한 번 읽는다 — 바꾸면 웹 서버를 다시 켠다.
 
 `.env`에 남아 있는 `HEARTBEAT_ENABLED`·`HEARTBEAT_INTERVAL_S`·`PHASE2_MAX_CONCURRENT`는 아무도 읽지 않는다. 지워도 된다.
 

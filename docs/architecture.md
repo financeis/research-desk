@@ -31,7 +31,7 @@ reports (auto / review_needed) ──(같은 직접 연결)──▶ tag requeue
    peers build ──(Supabase REST)──▶ company_profiles / company_segments / company_embeddings / segment_embeddings / peer_builds
    peers build ──(리포트 창구, 개수 조회)──▶ reports (분류 작업이 도는 중인지)
 
-브라우저 ──(HTTP 127.0.0.1:8520)──▶ web (FastAPI) ──▶ features/*
+브라우저 ──(HTTP 127.0.0.1:8520 · 로그인을 켜면 앞단 HTTPS 터널·프록시를 거쳐서도)──▶ web (FastAPI) ──▶ features/*
    features ──(Supabase REST, 서비스 키)──▶ reports 읽기·검토 쓰기, report_summaries 읽기·쓰기, 주가·유사 기업·수급 표 읽기
    features/peers ──(RPC: match_company_profiles / match_company_segments, pgvector 정확 탐색)──▶ Supabase
    features ──▶ PDF(저장 폴더, 없으면 원격 보관소에서 받아 둠) (보기·미리보기·분석 입력) ──▶ LLM (분석·비교 버튼을 눌렀을 때만)
@@ -51,7 +51,7 @@ reports (auto / review_needed) ──(같은 직접 연결)──▶ tag requeue
 
 ## 대표 흐름 — 리포트 분석 버튼 (`POST /api/reports/{rid}/analyze`, 다시 분석은 `?force=true`)
 
-1. 브라우저 → `web`: 허용 호스트 검사(127.0.0.1·localhost만) → 다른 출처의 쓰기 거절 검사 → `features/reports` 라우터.
+1. 브라우저 → `web`: (로그인이 켜져 있으면 먼저 다른 사이트 요청 거절과 이름·비밀번호 확인) → 다른 출처의 쓰기 거절 검사 → 허용 호스트 검사(127.0.0.1·localhost, `web` 명령이 더한 `[::1]`과 `WEB_ALLOWED_HOSTS`) → `features/reports` 라우터.
 2. `features/reports`: 처음 쓰일 때 `.env`를 다시 읽고 REST 연결을 만든다(없으면 "리포트 기능 사용 불가" 503). 번호로 분석 대상 행 하나를 읽는다(없으면 404).
 3. `features/reports` → `features/analysis.analyze_report(row, force)`: 같은 리포트가 바쁘면(분석·지우기·비교 해석문 만들기 중) 409 → 웹 서버 전체 AI 자리 2개 중 하나를 잡음 → 단일종목이 아니면 422 → (다시 분석이 아니면) 재무 상세가 있는 저장 결과가 있으면 그대로 반환 → 모델 키·codex CLI 확인(없으면 "분석 기능 사용 불가" 503) → `core.pdfstore`로 저장 폴더 안 PDF를 찾아(폴더에 없고 원격 보관소가 켜져 있으면 받아 둠) `core.pdf`로 모든 쪽 글자를 뽑음 → 글자가 사실상 없는지 판정.
    - 글자 분석: `core.llm`으로 AI 호출(시간 한도 180초, 일시 오류면 5초 뒤 1회 재시도) → 숫자 근거 확인.

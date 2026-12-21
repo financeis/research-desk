@@ -5,7 +5,9 @@ happens in the features. The common devices are the old app's (langgraph_tagger/
 
 - ``FastAPI(title='Research Desk', docs_url=None, redoc_url=None)``: ``/openapi.json`` stays on,
   the docs pages are off.
-- Hosts: only ``127.0.0.1``, ``localhost`` and ``testserver`` (anything else: 400).
+- Hosts: only ``127.0.0.1``, ``localhost`` and ``testserver`` (anything else: 400 ``Invalid host
+  header``). ``HostCheck`` answers as Starlette's ``TrustedHostMiddleware`` did, and also reads an
+  IPv6 host in brackets (``[::1]:8520``), which the ``web`` command adds.
 - Origins: a request other than GET / HEAD / OPTIONS whose ``Origin`` is not ``127.0.0.1:8520``,
   ``localhost:8520``, ``127.0.0.1:5173`` or ``localhost:5173`` → 403 ``허용되지 않은 요청입니다.``.
   These own pages are compared as ``host:port``, the scheme not looked at (as before); an origin
@@ -48,6 +50,10 @@ that folder exists as the app is made, ``/assets`` serves ``dist/assets``. ``GET
 ``dist/index.html`` with ``Cache-Control: no-cache``, looked up on each request; without it, 503
 ``프론트엔드를 먼저 빌드해 주세요: cd frontend && npm run build``.
 
+The ``web`` command passes its settings in (``web.settings``): the host list with ``[::1]`` and
+``WEB_ALLOWED_HOSTS``, the own pages on the real port with ``[::1]``, ``WEB_ALLOWED_ORIGINS`` and
+``WEB_AUTH_USERS``. ``create_app()`` without them is the app described above.
+
 Making the app reads no setting and touches no DB or AI (each feature prepares on first use), and
 importing this module makes no app.
 """
@@ -69,7 +75,7 @@ from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import Headers
-from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.responses import PlainTextResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from research_desk.core.settings import NotReady
@@ -106,6 +112,39 @@ FAILED_LOGIN_DELAY_S = 1.0
 DEFAULT_DIST = Path(__file__).resolve().parents[2] / 'frontend' / 'dist'
 
 PathLike = Union[str, os.PathLike]
+
+
+def host_name(header: str) -> str:
+    """The host of a ``Host`` header without its port: ``127.0.0.1:8520`` → ``127.0.0.1``,
+    ``[::1]:8520`` → ``[::1]`` (an IPv6 host keeps its brackets). Anything else after the closing
+    bracket leaves the header whole, so it matches no host."""
+    if header.startswith('['):
+        end = header.find(']')
+        if end == -1 or header[end + 1:] and not header[end + 1:].startswith(':'):
+            return header
+        return header[:end + 1]
+    return header.split(':')[0]
+
+
+class HostCheck:
+    """The host check: Starlette's ``TrustedHostMiddleware`` with exact names only (no ``*``, no
+    ``www.`` redirect), which also reads an IPv6 host in brackets — ``TrustedHostMiddleware`` cuts
+    ``[::1]:8520`` at the first colon, so ``[::1]`` could never be let in. For any other ``Host``
+    it answers as ``TrustedHostMiddleware`` did: a host not in the list, compared exactly, port
+    ignored, is 400 ``Invalid host header`` (plain text)."""
+
+    def __init__(self, app: ASGIApp, allowed_hosts: Collection[str]) -> None:
+        self.app = app
+        self.allowed_hosts = frozenset(allowed_hosts)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope['type'] not in ('http', 'websocket'):
+            await self.app(scope, receive, send)
+            return
+        if host_name(Headers(scope=scope).get('host', '')) in self.allowed_hosts:
+            await self.app(scope, receive, send)
+            return
+        await PlainTextResponse('Invalid host header', status_code=400)(scope, receive, send)
 
 
 def origin_check(own_origins: Collection[str], added_origins: Collection[access.Origin]):
@@ -253,17 +292,22 @@ def feature_router(feature: ModuleType) -> APIRouter:
 
 
 def create_app(dist: Optional[PathLike] = None, *,
+               allowed_hosts: Optional[Collection[str]] = None,
+               own_origins: Optional[Collection[str]] = None,
                added_origins: Collection[access.Origin] = (),
                users: Optional[Mapping[str, access.PasswordHash]] = None) -> FastAPI:
     """The web app: common devices, error answers, ``/api/health``, the features in ``FEATURES``
     order (each by ``feature_router``), then the screen files from ``dist`` (default
-    ``DEFAULT_DIST``). ``added_origins`` (``access.origin_key`` keys) may write besides the own
-    pages. With ``users`` (name → hash, not empty) the login runs first; without any of these the
-    app is the one of ``create_app()``. Reads no setting: the ``web`` command passes them in."""
+    ``DEFAULT_DIST``). ``allowed_hosts`` (default ``ALLOWED_HOSTS``) and ``own_origins``
+    (``host:port``, default ``ALLOWED_ORIGINS``) replace the lists; ``added_origins``
+    (``access.origin_key`` keys) may write besides the own pages. With ``users`` (name → hash, not
+    empty) the login runs first. Without any of these the app is the one of ``create_app()``.
+    Reads no setting: the ``web`` command passes them in (``web.settings``)."""
     dist = Path(dist) if dist is not None else DEFAULT_DIST
     app = FastAPI(title=TITLE, docs_url=None, redoc_url=None)
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
-    app.middleware('http')(origin_check(ALLOWED_ORIGINS, added_origins))
+    app.add_middleware(HostCheck, allowed_hosts=ALLOWED_HOSTS if allowed_hosts is None else allowed_hosts)
+    app.middleware('http')(origin_check(ALLOWED_ORIGINS if own_origins is None else own_origins,
+                                        added_origins))
     if users:
         app.add_middleware(BasicLogin, users=users)   # added last: runs first
     app.exception_handler(NotReady)(not_ready)

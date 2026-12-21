@@ -2,7 +2,8 @@
 
 ## 맡는 일
 
-- `create_app(dist=None)`(`app.py`): FastAPI 앱 하나에 공통 장치, 오류 응답, `/api/health`, 기능 라우터(`FEATURES` 순서), 화면 파일을 붙인다.
+- `create_app(dist=None, *, allowed_hosts=None, own_origins=None, added_origins=(), users=None)`(`app.py`): FastAPI 앱 하나에 공통 장치, 오류 응답, `/api/health`, 기능 라우터(`FEATURES` 순서), 화면 파일을 붙인다. 이름 붙은 인자는 `web` 명령이 웹 설정에서 넘기고, 없으면 예전 앱 그대로다.
+- 웹 설정(`settings.py`): `WEB_HOST`·`WEB_PORT`·`WEB_ALLOWED_HOSTS`·`WEB_ALLOWED_ORIGINS`·`WEB_AUTH_USERS`를 `web` 명령이 켤 때 읽고(`read()`), 하나하나 검사하고, 로그인 없이 바깥에 여는 조합을 거절한다(`build()`). import할 때도 `create_app()`도 읽지 않는다.
 - `FEATURES`: 기능 등록 목록. 웹 주소가 있는 기능은 여기 이름 하나로 앱에 연결된다. 지금 순서는 `companies, reports, compare, coverage, review, peers, freshness, flows`다.
 - `feature_router(feature)`: 기능 창구에서 라우터를 받는 한 가지 방법. 창구에 `web_router`가 있으면 그것을 불러 받고, 없으면 `feature.router`를 쓴다.
 - `web` 명령(`server.py`): `python -m research_desk web [--view reports|market|review]`, 그리고 서버 없이 로그인 항목 한 줄을 만드는 `web --hash-password <이름>`.
@@ -21,8 +22,9 @@
 ## 늘 지켜야 할 것
 
 - 공통 장치. 값과 등록 순서를 그대로 둔다.
-  - `FastAPI(title='Research Desk', docs_url=None, redoc_url=None)`. `/openapi.json`은 켜 둔다. 화면은 쓰지 않지만 이 PC 안에서만 열리는 서버라 그대로 둔다. `/docs`·`/redoc`은 404다. `version`은 넘기지 않는다(`info`가 `{"title": "Research Desk", "version": "0.1.0"}`로 고정돼 있다).
-  - 허용 호스트는 `127.0.0.1`, `localhost`, `testserver`이고 포트는 보지 않는다. 그 밖은 400 `Invalid host header`. `testserver`는 테스트 클라이언트의 호스트라 빼지 않는다.
+  - `FastAPI(title='Research Desk', docs_url=None, redoc_url=None)`. `/openapi.json`은 켜 둔다. 화면은 쓰지 않지만 이 PC 안에서만 열리거나 로그인 뒤에만 열리는 서버라 그대로 둔다. `/docs`·`/redoc`은 404다. `version`은 넘기지 않는다(`info`가 `{"title": "Research Desk", "version": "0.1.0"}`로 고정돼 있다).
+  - 허용 호스트는 `127.0.0.1`, `localhost`, `testserver`이고 포트는 보지 않는다. 그 밖은 400 `Invalid host header`. `testserver`는 테스트 클라이언트의 호스트라 빼지 않는다. 호스트 검사는 `HostCheck`다: Starlette `TrustedHostMiddleware`와 같은 답(정확히 같은 이름만, 대소문자 구분, `*`·`www.` 넘기기 없음)을 내면서 대괄호 IPv6 호스트(`[::1]:8520` → `[::1]`)도 읽는다 — `TrustedHostMiddleware`는 첫 콜론에서 잘라 `[::1]`을 절대 들일 수 없다. `test_host_check.py`가 둘을 나란히 돌려 같은 답인지 본다.
+  - `web` 명령은 이 목록에 `[::1]`과 `WEB_ALLOWED_HOSTS`를 더하고, 자기 페이지 출처를 실제 포트의 `127.0.0.1`·`localhost`·`[::1]`과 개발용 5173 둘로 넘긴다(`create_app(allowed_hosts=…, own_origins=…)`). 인자 없는 `create_app()`은 위의 예전 목록 그대로다.
   - GET·HEAD·OPTIONS가 아닌 요청에 `Origin`이 있고 그 호스트:포트(scheme은 보지 않는다)가 `127.0.0.1:8520`, `localhost:8520`, `127.0.0.1:5173`, `localhost:5173`이 아니면 403 `{"detail": "허용되지 않은 요청입니다."}`. `Origin`이 없으면 통과하고 `null`은 거절한다. 5173은 개발용 화면 서버(Vite)가 `/api`를 8520으로 넘기는 경우다.
   - `create_app(added_origins=…)`로 더한 출처(`WEB_ALLOWED_ORIGINS`)는 위 목록과 달리 스킴·호스트·포트를 모두 비교한다(`access.origin_key`: 대소문자와 기본 포트 http 80·https 443은 따지지 않는다). `https://desk.example.com`만 더했으면 `https://desk.example.com:443`은 되고 `http://desk.example.com`(같은 호스트의 암호화 안 된 쪽)·다른 포트·다른 호스트는 403이다. 이 PC의 페이지 목록은 지금처럼 호스트:포트만 본다(기존 테스트가 그대로 통과해야 한다).
   - 호스트 검사를 먼저 등록하고 출처 검사를 나중에 등록한다. 나중에 등록한 미들웨어가 바깥에서 먼저 돌므로 출처 검사가 먼저 판정한다(다른 호스트 + 다른 출처 = 403, 다른 호스트 + 자기 출처 = 400). 순서를 바꾸지 않는다.
@@ -50,9 +52,11 @@
 - `health`, `index` 함수의 이름을 바꾸거나 docstring을 달지 않는다. `/openapi.json`의 `summary`·`operationId`(`health_api_health_get`, `index__get`)가 테스트로 고정돼 있다.
 - 앱을 만들 때 설정을 읽지 않고(`load_env` 호출 없음) 어떤 기능 서비스도 만들지 않는다. 모듈을 import해도 앱이 생기지 않는다. 모듈 전역에 `app = create_app()`을 두지 않는다.
 - `web` 명령
-  - `Research Desk: http://127.0.0.1:8520/?view=<view>` 한 줄을 찍고 `uvicorn.run(create_app(), host='127.0.0.1', port=8520)`. 서버가 멈추면 0이다. `--view`는 `reports`(기본)·`market`·`review`이고 그 밖은 사용법 오류 2다. 보기 이름은 화면 주소의 `?view=`에만 쓰이고 서버 동작은 같다.
-  - 시작할 때 `settings.load_env()`를 부른다(모든 명령의 공통 규칙). 기능은 준비할 때마다 또 읽는다.
-  - `127.0.0.1`에서만 연다. 로그인이 없으므로 `0.0.0.0` 등으로 넓히지 않는다.
+  - 시작할 때 `settings.load_env()`를 부르고(모든 명령의 공통 규칙, 기능은 준비할 때마다 또 읽는다), 그다음 웹 설정을 읽는다(`settings.read()`). 웹 설정이 없으면 예전 그대로 `Research Desk: http://127.0.0.1:8520/?view=<view>` 한 줄을 찍고 `uvicorn.run(<앱>, host='127.0.0.1', port=8520)`. `uvicorn.run`에는 `host`·`port` 두 인자만 넘긴다(테스트가 고정). 서버가 멈추면 0이다. `--view`는 `reports`(기본)·`market`·`review`이고 그 밖은 사용법 오류 2다. 보기 이름은 화면 주소의 `?view=`에만 쓰이고 서버 동작은 같다.
+  - 찍는 주소는 실제 주소다: `WEB_HOST`(IPv6는 대괄호)와 `WEB_PORT`. 모든 주소에 묶을 때(`0.0.0.0`, `::`)는 이 PC에서 열 수 있는 `127.0.0.1`·`[::1]`을 찍는다.
+  - 닫힌 채 시작(fail-closed): `WEB_AUTH_USERS`가 없는데 `WEB_HOST`가 루프백(`127.0.0.1`·`localhost`·`::1`)이 아니거나, `WEB_ALLOWED_HOSTS`나 `WEB_ALLOWED_ORIGINS`가 하나라도 있으면 서버를 켜지 않는다 — stderr에 `웹 서버를 켜지 않았습니다. 이유: …` 한 줄, 종료 코드 4, uvicorn과 앱을 불러오기 전. 터널·프록시를 루프백 서버 앞에 두는 경우도 더한 호스트로 들어오므로 바깥으로 친다. 로그인 없이는 이 PC 안에서만 연다는 예전 규칙이 이렇게 지켜진다 — 이 조건을 느슨하게 하지 않는다.
+  - 모든 항목을 켤 때 검사한다: `WEB_AUTH_USERS`의 항목마다(`access.parse_users`: 모양·이름·매개변수·같은 이름 두 번), 호스트마다(이름이나 IP 하나, IPv6는 대괄호 안, 소문자로 바꿔 비교), 출처마다(`https://호스트[:포트]`), `*`(모든 호스트·출처 허용)와 쉼표 사이 빈 항목은 거절. 이유는 변수 이름과 몇 번째 항목인지를 말하고 해시는 보이지 않는다. 모두 4다. `WEB_HOST`는 IPv6에 대괄호를 쓰지 않는다. `WEB_PORT`가 1~65535의 정수가 아니면 다른 숫자 설정처럼 `ValueError`(종료 코드 1)다. 빈 값은 없는 것으로 본다.
+  - 로그인이 켜지면 stderr에 그 사실과 "다른 기기에서는 HTTPS로만"이라는 한 줄을 찍고, 기록 로거(`research_desk.web.audit`)에 시각이 붙는 stderr 출력을 한 번만 단다(루트 로거에는 출력이 없어 INFO 줄이 버려지기 때문). 루프백이 아닌 곳에 묶으면, 그리고 이 PC가 아닌 `http://` 출처를 더했으면 각각 stderr에 주의 한 줄을 찍는다. 이 줄들은 서버를 멈추지 않는다.
   - 프로세스 하나로 돈다. `workers`·`reload`를 넣지 않는다. 검토 되돌리기 기록, 커버리지 캐시, 웹 서버 AI 동시 호출 2개 제한, 분석 중 표시, 로그인 기억과 scrypt 동시 4개 제한이 모두 프로세스 메모리에 있다.
   - `web --hash-password <이름>`: 서버를 켜지 않는다. `serve()`가 맨 먼저 이것을 보고, `.env`를 읽기 전·uvicorn과 `.app`을 불러오기 전에 끝낸다(`access`는 표준 라이브러리만 쓴다). 이름 형식은 argparse `type=`이 보아 틀리면 사용법 오류 2. 비밀번호는 터미널이면 `getpass`로 두 번(화면에 안 보임), 터미널이 아니면(파이프, Git Bash의 mintty) 경고 한 줄 뒤 입력에서 두 줄을 읽는다 — 그래서 새 프로세스 테스트가 입력으로 비밀번호를 넣을 수 있다. 12자 미만(두 번째를 묻기 전에)·두 번이 다름·읽을 입력 없음은 stderr 한 줄과 1, stdout 비움. 성공하면 stdout에 `<이름>:<해시>` 한 줄만(여러 명이면 사람이 쉼표로 잇는다 — `WEB_AUTH_USERS=` 줄 전체를 찍으면 두 번째 사람의 줄이 첫 사람을 덮어쓰기 쉬워서다), stderr에 잇는 법 안내, 0.
   - 저장소 루트에서 실행한다. PDF 폴더(`./reports`)와 종목표 기본 경로가 현재 폴더 기준이다.
@@ -78,6 +82,7 @@
 - 주소 표는 `fakes.py`의 `SPEC_ROUTES`와 `test_app.py`의 순서 목록으로 고정돼 있다. HEAD는 Starlette가 `/openapi.json` 옆에 붙이는 것 하나뿐이다. 새 기능의 주소는 거기에 더하고 기존 항목은 바꾸지 않는다. 새 요청 본문 모델은 `/openapi.json` 스키마 이름 목록에 더한다(`PeerSearchBody`처럼). `feature_router`는 `web_router`만 있는 창구, `router`만 있는 창구, 둘 다 있는 창구(`web_router`가 이긴다), 실제 기능 창구들로 시험한다.
 - `test_isolation.py`는 실제 기능 서비스로, DB 설정이 없을 때와 종목표가 없을 때 멈추는 기능과 멈추지 않는 기능, 원인을 고친 뒤 재시작 없는 회복, 응답에 경로가 없음을 본다. 새 기능은 자기 준비 조건을 여기에 더한다(유사 기업은 공개 빌드 없음과 검색의 `OPENAI_API_KEY` 없음까지, 상태 줄은 주가 창구의 `주가` 503).
 - 꼭 지킬 검증: 허용 출처 넷과 쓰기 메서드(POST·PUT·PATCH·DELETE), 다른 호스트 400, 두 검사의 순서, `NotReady` 503(동기·비동기 핸들러·의존 함수)과 경고 한 줄, 일반 503과 트레이스백 로그와 비밀 미노출, health는 늘 200, 화면 파일·`no-cache`·빌드 안내 503·`index.html`을 요청마다 찾음, 기본 화면 폴더, `/openapi.json` 켜짐·docs 꺼짐, 앱을 만들 때 설정을 읽지 않음.
+- 웹 설정과 시작: `test_web_settings.py`가 기본값, 실제 포트를 따르는 자기 페이지, 닫힌 채 시작의 조합마다(루프백 아닌 묶기, 루프백 + 더한 호스트, 루프백 + 더한 출처) 사용자 없이는 4·있으면 로그인과 함께 시작, 잘못된·겹친·약한 매개변수 항목과 `*`·빈 항목·틀린 모양 거절, 빈 값, 틀린 포트의 `ValueError`, `.env`에서 읽기, 찍는 주소와 uvicorn 인자, 기록 줄의 stderr 출력(한 번만)을 본다. 이 테스트는 기록 로거의 출력을 끝나고 되돌린다. `test_host_check.py`가 `HostCheck`와 `TrustedHostMiddleware`를 같은 머리글로 나란히 돌리고, 인자 없는 `create_app()`이 `WEB_*` 값이 있어도 예전 앱인지 본다.
 - 더한 출처: `test_added_origins.py`가 스킴까지 비교(https만 더하면 http는 403), 기본 포트 떼기, 자기 페이지는 예전 비교 그대로를 본다.
 - 로그인: `test_access.py`가 항목 모양·확인·Basic 머리글·출처 열쇠를, `test_login.py`가 다른 사이트 요청 거절(그림·iframe·fetch·폼은 403, 최상위 이동은 로그인으로)과 `create_app(users=…)`로 만든 앱에서 401 모양과 머리글, health만 열림, 맞는·틀린 비밀번호, 모르는 이름도 scrypt를 탐, 기억 64개와 열쇠, 이벤트 루프 밖 스레드·동시 4개, 검사 순서, 기록 줄을 본다. scrypt가 느리므로 진짜 해시는 모듈 범위 fixture에서 한 번만 만들고, 많은 사용자가 필요한 시험은 `access.verify`를 가짜로 바꾼다. 실패 대기는 `_pause_after_failure`를 바꿔 기록만 한다(시간을 재지 않는다).
 - `web --hash-password`: `test_hash_password.py`가 터미널(가짜 `getpass`)과 터미널이 아닌 입력, 짧은·다른·없는 비밀번호, 이름 형식 오류 2, 출력 한 줄이 `parse_users`·`verify`로 되돌아가는지, `uvicorn.run`·`load_env`를 부르지 않는지를 보고, 새 프로세스(`-X importtime`, 입력으로 비밀번호 두 줄)에서 FastAPI·uvicorn·Starlette·`research_desk.web.app`이 올라오지 않는지 본다. 이 명령은 `.env`를 읽기 전에 끝나고 파일·네트워크에 닿지 않으므로 새 프로세스로 실제 실행해도 된다(다른 명령은 새 프로세스로 실행하지 않는다).

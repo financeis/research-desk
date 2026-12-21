@@ -2,10 +2,18 @@
 
 ``register(subparsers)`` adds the command; parsing sets ``func=serve``. ``serve(args)`` re-reads
 ``.env`` when it starts, like every command (spec §7; each feature reads it again when it prepares),
-prints ``Research Desk: http://127.0.0.1:8520/?view=<view>``, then serves the app of
-``app.create_app()`` on 127.0.0.1:8520 until it is stopped, and returns 0. The view is the
-screen's own ``?view=`` (default ``reports``); it replaces the old entry points
-``python -m langgraph_tagger.workspace`` / ``.analytics`` / ``.review_viewer``.
+then reads the web settings (``web.settings``: ``WEB_HOST``, ``WEB_PORT``, ``WEB_ALLOWED_HOSTS``,
+``WEB_ALLOWED_ORIGINS``, ``WEB_AUTH_USERS``). Settings that would open the server to the outside
+without a login, or any malformed item, refuse: one line ``웹 서버를 켜지 않았습니다. 이유: …`` on
+stderr and 4, before uvicorn or the app is loaded. Otherwise it prints ``Research Desk:
+<주소>/?view=<view>`` (default ``http://127.0.0.1:8520``; the loopback address for a bind to every
+address), notes on stderr when the login is on (its audit lines then go to stderr), when the bind
+is not loopback and for each plain-http added origin, then serves the app of
+``app.create_app(**settings.app_options())`` on the host and port until it is stopped, and returns
+0. A ``WEB_PORT`` that is not a port is a ValueError (exit 1). Without any ``WEB_*`` setting it is
+the old command: ``127.0.0.1:8520``, no login. The view is the screen's own ``?view=`` (default
+``reports``); it replaces the old entry points ``python -m langgraph_tagger.workspace`` /
+``.analytics`` / ``.review_viewer``.
 
 FastAPI, uvicorn and the app with its features (``app.py``) load only when the command runs:
 ``cli.py`` imports this module for every command, and ``python -m research_desk`` without a
@@ -32,7 +40,8 @@ HOST = '127.0.0.1'
 PORT = 8520
 VIEWS = ('reports', 'market', 'review')
 DEFAULT_VIEW = 'reports'
-DESCRIPTION = 'Research Desk 웹앱을 127.0.0.1:8520에서 실행합니다.'
+DESCRIPTION = ('Research Desk 웹앱을 실행합니다(기본 127.0.0.1:8520 — WEB_HOST·WEB_PORT로 바꾸고, '
+               '바깥에서 열려면 WEB_AUTH_USERS 로그인이 있어야 합니다).')
 
 PASSWORD_PROMPT = '비밀번호: '
 AGAIN_PROMPT = '비밀번호 확인: '
@@ -40,6 +49,15 @@ NOT_A_TERMINAL = '입력이 터미널이 아니어서 비밀번호를 입력에�
 TOO_SHORT = '비밀번호는 {chars}자 이상이어야 합니다. 아무것도 만들지 않았습니다.'
 DIFFERENT = '두 비밀번호가 다릅니다. 아무것도 만들지 않았습니다. 다시 실행하세요.'
 NOT_READ = '비밀번호를 읽지 못했습니다. 아무것도 만들지 않았습니다.'
+NOT_STARTED = '웹 서버를 켜지 않았습니다. 이유: '
+LOGIN_ON = ('로그인을 켰습니다(사용자 {count}명). 브라우저가 이름과 비밀번호를 묻습니다. '
+            'Basic 로그인은 비밀번호를 암호화하지 않으므로 다른 기기에서는 HTTPS 주소로만 들어오게 하세요.')
+OPEN_BIND = ('주의: WEB_HOST={host} — 이 PC 밖에서도 암호화 없는 http로 이 서버에 닿을 수 있습니다. '
+             '동료에게는 HTTPS 주소(터널·프록시)만 알려 주세요.')
+PLAIN_HTTP_ORIGIN = ('주의: WEB_ALLOWED_ORIGINS의 {origin}은 암호화되지 않은 http입니다. '
+                     '그 주소로 로그인하면 비밀번호가 그대로 오갑니다 — https로 바꾸세요.')
+AUDIT_LOGGER = 'research_desk.web.audit'   # web.app's audit logger (app.py loads FastAPI)
+AUDIT_HANDLER = '_research_desk_audit'
 JOIN_HINT = ('위 한 줄을 .env의 WEB_AUTH_USERS에 넣으세요. 여러 명이면 쉼표로 이어 한 줄에 씁니다: '
              'WEB_AUTH_USERS=이름1:해시1,이름2:해시2 (WEB_AUTH_USERS= 줄을 두 번 쓰지 않습니다). '
              '고친 뒤 웹 서버를 다시 켭니다.')
@@ -101,16 +119,46 @@ def make_login_entry(name: str) -> int:
     return 0
 
 
+def _show_audit_lines() -> None:
+    """Send the login's audit lines (``web.app.AUDIT_LOGGER``) to stderr with their time, once."""
+    import logging
+
+    audit = logging.getLogger(AUDIT_LOGGER)
+    audit.setLevel(logging.INFO)
+    if not any(getattr(handler, AUDIT_HANDLER, False) for handler in audit.handlers):
+        handler = logging.StreamHandler(sys.stderr)
+        handler.setFormatter(logging.Formatter('%(asctime)s %(message)s'))
+        setattr(handler, AUDIT_HANDLER, True)
+        audit.addHandler(handler)
+
+
 def serve(args: argparse.Namespace) -> int:
-    """Re-read ``.env``, print the address, then serve the app on 127.0.0.1:8520 until stopped.
-    Returns 0. With ``--hash-password`` it only makes the login entry (``make_login_entry``)."""
+    """Re-read ``.env``, read the web settings (``web.settings``), print the address, then serve the
+    app on it until stopped; 0. Settings that must not start a server (``WebSettingsError``): one
+    line on stderr, 4, nothing served. With ``--hash-password`` it only makes the login entry
+    (``make_login_entry``)."""
     if args.hash_password is not None:
         return make_login_entry(args.hash_password)
+    from . import settings as web_settings
+
+    settings.load_env()
+    try:
+        chosen = web_settings.read()
+    except web_settings.WebSettingsError as exc:
+        print(f'{NOT_STARTED}{exc}', file=sys.stderr)
+        return 4
     import uvicorn
 
     from .app import create_app
 
-    settings.load_env()
-    print(f'Research Desk: http://{HOST}:{PORT}/?view={args.view}', flush=True)
-    uvicorn.run(create_app(), host=HOST, port=PORT)
+    print(f'Research Desk: {chosen.address}/?view={args.view}', flush=True)
+    if chosen.login:
+        print(LOGIN_ON.format(count=len(chosen.users)), file=sys.stderr)
+        _show_audit_lines()
+    if chosen.host not in web_settings.LOOPBACK_BINDS:
+        print(OPEN_BIND.format(host=chosen.host), file=sys.stderr)
+    for origin in chosen.plain_http_origins:
+        print(PLAIN_HTTP_ORIGIN.format(origin=origin), file=sys.stderr)
+    sys.stderr.flush()
+    uvicorn.run(create_app(**chosen.app_options()), host=chosen.host, port=chosen.port)
     return 0

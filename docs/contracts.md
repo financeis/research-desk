@@ -4,8 +4,9 @@
 
 ## 웹 API — 공통 약속
 
-- **접속.** `http://127.0.0.1:8520` (로그인 없음). `Host`는 `127.0.0.1`·`localhost`·`testserver`만 받는다 — 그 밖은 400.
-- **쓰기 요청의 출처.** GET·HEAD·OPTIONS가 아닌 요청에 `Origin`이 있고, 그 호스트가 `127.0.0.1:8520`·`localhost:8520`·`127.0.0.1:5173`·`localhost:5173`이 아니면 403 `{"detail": "허용되지 않은 요청입니다."}`. `Origin`이 없으면 통과한다.
+- **접속.** 기본 `http://127.0.0.1:8520`, 로그인 없음(웹 설정 `WEB_HOST`·`WEB_PORT`로 바꾼다). `Host`는 `127.0.0.1`·`localhost`·`testserver`만 받는다 — 그 밖은 400. `web` 명령으로 켠 서버는 `[::1]`과 `WEB_ALLOWED_HOSTS`의 호스트도 받는다.
+- **쓰기 요청의 출처.** GET·HEAD·OPTIONS가 아닌 요청에 `Origin`이 있고, 그 호스트:포트가 `127.0.0.1:8520`·`localhost:8520`·`127.0.0.1:5173`·`localhost:5173`이 아니면 403 `{"detail": "허용되지 않은 요청입니다."}`. `Origin`이 없으면 통과한다. `web` 명령으로 켠 서버에서는 8520 대신 실제 포트이고 `[::1]:<포트>`도 받으며, `WEB_ALLOWED_ORIGINS`의 출처는 스킴·호스트·포트가 모두 맞아야 한다(기본 포트 http 80·https 443은 적든 안 적든 같다).
+- **로그인(`WEB_AUTH_USERS`가 있을 때만).** `GET /api/health`를 뺀 모든 주소(화면 `/`, `/assets/*`, `/openapi.json` 포함)는 맞는 이름·비밀번호의 `Authorization: Basic …`이 없으면 401 `{"detail": "인증이 필요합니다."}`이고 머리글 `WWW-Authenticate: Basic realm="Research Desk", charset="UTF-8"`이 붙는다(브라우저가 로그인 창을 띄운다). 틀린 비밀번호·모르는 이름은 약 1초 뒤에 같은 401이다. 로그인 확인이 호스트(400)·출처(403) 검사보다 먼저다. 브라우저가 `Sec-Fetch-Site: cross-site`로 표시한 요청은 최상위 이동(GET, `Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document`이거나 없음)이 아니면 로그인과 상관없이 403 `{"detail": "허용되지 않은 요청입니다."}`다. 로그인이 꺼져 있으면 401도 이 403도 없다. 화면(`frontend/src/api.js`)은 401 본문의 `detail`을 다른 오류처럼 문장으로 보여 준다.
 - **오류 모양.** 허용 호스트 거절(400)만 본문이 일반 글자 `Invalid host header`이고, 나머지 오류 응답 본문은 언제나 `{"detail": ...}`이다.
   - 업무 오류(404·409·422)는 `detail`이 아래 각 주소에 적은 고정 한국어 문장이다.
   - 요청 값 형식·범위 오류(정수가 아닌 id, 범위 밖 `days`, 정해진 값이 아닌 `unit`·`action` 등)는 422이고 `detail`은 FastAPI 기본 형식(오류 항목 목록)이다.
@@ -18,7 +19,7 @@
 ## 웹 API — 주소별
 
 ### `GET /api/health`
-→ 200 `{"status": "ok"}`. 어떤 기능이 고장 나도 항상 200.
+→ 200 `{"status": "ok"}`. 어떤 기능이 고장 나도 항상 200. 로그인이 켜져 있어도 이름·비밀번호 없이 열린다(바깥 상태 확인용 — 다른 것은 답하지 않는다). 허용 호스트 검사는 그대로 받는다.
 
 ### `GET /api/workspace` (기업 목록)
 → `{"stocks": [{"code", "name", "sector_major", "sector_minor"}…], "favorites": ["코드"…]}`. `stocks`는 종목표 전체를 파일 순서대로, 빈 업종은 `""`. 오류: 종목표를 못 읽으면 503 기업 목록 사용 불가.
@@ -179,7 +180,7 @@
 | `tag escalate` | `--since ISO시각`(필수), `--model M`, `--max-concurrent-llm N` | 대상 없음 `{"escalated": 0, "since": "<받은 값>"}`, 있으면 run과 같은 보고(`worker_id` 키 없음) | 0 / 4 / 1 |
 | `tag reset-worker` | `--worker-id W`(필수) | `{"worker_id", "reset_count", "ids"}` | 0 / 4 / 1 |
 | `tag requeue` | 대상 조건 `--unreadable`, `--publisher-not-in-dictionary`, `--publisher-filename-mismatch`, `--publisher-type-mismatch`, `--krx-unmatched` 중 하나 이상(없으면 2), `--apply`(없으면 미리 보기) | stdout에 JSON 하나(아래 "`tag requeue` 보고") | 0 정상(대상 0건 포함) / 4 준비 문제(아무것도 바꾸지 않음) / 1 실행 중인 작업 때문에 거절(아무것도 바꾸지 않음)·그 밖의 오류(stdout 비움, stderr 한 줄) / 2 인자 오류 |
-| `web` | `--view reports\|market\|review`(기본 reports) | 첫 줄 `Research Desk: http://127.0.0.1:8520/?view=<view>`, 그 뒤 서버 실행 | 0 (Ctrl+C까지 돈다) |
+| `web` | `--view reports\|market\|review`(기본 reports). 웹 설정 `WEB_HOST`·`WEB_PORT`·`WEB_ALLOWED_HOSTS`·`WEB_ALLOWED_ORIGINS`·`WEB_AUTH_USERS`(`docs/operations.md`) | 첫 줄 `Research Desk: <주소>/?view=<view>` — 주소는 실제 주소(기본 `http://127.0.0.1:8520`, IPv6는 대괄호, `0.0.0.0`·`::`에 묶으면 `http://127.0.0.1:<포트>`·`http://[::1]:<포트>`), 그 뒤 서버 실행. stderr 문구는 아래 "`web`의 stderr 문구" | 0 (Ctrl+C까지 돈다) / 4 서버를 켜지 않음(로그인 없이 바깥에 열리는 설정, 틀린 웹 설정 항목) / 1 `WEB_PORT`가 1~65535의 정수가 아님(파이썬 오류) |
 | `web --hash-password <이름>` | 이름은 `[A-Za-z0-9._-]{1,32}`(아니면 2) | 서버를 켜지 않는다. 비밀번호를 두 번 묻고(터미널이면 화면에 보이지 않게, 터미널이 아니면 경고 한 줄 뒤 입력에서 두 줄), stdout에 로그인 항목 한 줄 `<이름>:scrypt.16384.8.1.<소금>.<키>`, stderr에 `WEB_AUTH_USERS`에 넣는 법(여러 명은 쉼표로 한 줄에). `.env`를 읽지 않고 FastAPI·uvicorn을 불러오지 않는다 | 0 / 1 비밀번호가 12자 미만(한 번만 묻는다)·두 번이 다름·읽을 입력이 없음(stdout 비움, stderr 한 줄) / 2 이름 형식 |
 | `stocks set-version` | `--as-of YYYY-MM-DD`(필수) | 성공 시 stdout에 새 버전 `KRX@YYYY-MM-DD` | 0 / 4(날짜 형식·종목표 형식 오류, 버전 정보 파일은 그대로) |
 | `prices update` | `--codes 005930,080220`(확인용. 쉼표로 나눈 숫자·영문 대문자 6자리, 소문자는 대문자로 바꿈, 그 밖은 2) | 전체 실행: 끝에 요약 한 줄 `주가 갱신 {완료\|일부 완료\|실패}({ok\|partial\|failed}): 기준일 {YYYY-MM-DD\|없음}, 성공 N종목, 실패 M종목[. 설명]` — ok·partial은 stdout, failed는 stderr. `--codes`: stdout에 종목별 계산 결과 JSON `{코드: 스냅샷 행 \| {"stock_code", "flags": ["no_data"], "error"}}`, 이어서 요약 한 줄 `확인용 실행이라 아무것도 저장하지 않았습니다: 기준일 …, 받음 N종목, 못 받음 M종목[. 저장된 스냅샷이 없어 초과수익률을 비웠습니다]`(모두 받으면 stdout, 아니면 stderr) | 0 ok·partial(`--codes`는 모두 받음) / 1 failed·실행 중 오류·접근 토큰 실패(`--codes`는 하나라도 못 받음) / 4 준비 문제. Ctrl+C는 실행 기록을 failed로 닫고 인터프리터의 중단 코드로 끝난다(PowerShell에서 -1073741510) |
@@ -235,6 +236,16 @@
 - 종목표 파일 없음·못 읽음·머리줄 틀림: `종목표 파일을 읽을 수 없습니다: <이유>`
 - 종목표 지문 불일치·버전 정보 없음: `종목표 파일 내용이 버전 정보와 다릅니다. 종목표를 바꿨다면 python -m research_desk stocks set-version --as-of <자료 기준일, YYYY-MM-DD>를 실행한 뒤 다시 시작하세요.`
 - 원격 PDF 보관소 설정이 틀림(`STORAGE_REMOTE`가 비어 있지도 `s3`도 아님, 켰는데 필요한 값이 없음, 주소·버킷·지역·앞머리 형식이 틀림): `PDF 보관소 설정 오류: <이유>` — 이유에는 변수 이름만 들어가고 값은 들어가지 않는다(예: `STORAGE_S3_BUCKET 값이 없습니다(STORAGE_REMOTE=s3이면 필요합니다)`, `STORAGE_REMOTE는 비워 두거나 s3여야 합니다`). 보관소에 접속해 보지는 않는다.
+
+**`web`의 stderr 문구.**
+- 서버를 켜지 않음(4, stdout 비움, uvicorn과 앱을 불러오기 전): `웹 서버를 켜지 않았습니다. 이유: <이유>`. 이유는 이 순서로 처음 걸린 하나다:
+  - `WEB_HOST는 묶을 주소 하나여야 합니다(예: 127.0.0.1, 0.0.0.0 — http://·포트·대괄호 없이)`
+  - `WEB_AUTH_USERS`의 항목 오류(해시는 보이지 않는다): `WEB_AUTH_USERS의 <n>번째 항목이 비어 있습니다(쉼표를 확인하세요)` / `…의 <n>번째 항목이 '이름:해시' 모양이 아닙니다` / `…의 <n>번째 항목의 이름은 영문·숫자·.·_·- 1~32자여야 합니다` / `…의 <n>번째 항목의 해시가 web --hash-password로 만든 모양(scrypt.16384.8.1.…)이 아닙니다` / `…의 <n>번째 항목의 해시의 매개변수가 정해진 값(scrypt.16384.8.1)과 다릅니다` / `…의 <n>번째 항목의 이름이 <m>번째 항목과 같습니다`
+  - `WEB_ALLOWED_HOSTS`: `WEB_ALLOWED_HOSTS의 <n>번째 항목이 비어 있습니다(쉼표를 확인하세요)` / `WEB_ALLOWED_HOSTS에 *(모든 호스트 허용)는 쓸 수 없습니다` / `WEB_ALLOWED_HOSTS의 <n>번째 항목은 호스트 이름이나 IP 주소 하나여야 합니다(http://·포트·경로 없이, IPv6는 [::1]처럼 대괄호 안에)`
+  - `WEB_ALLOWED_ORIGINS`: 빈 항목·`*`은 위와 같은 모양(`모든 출처 허용`) / `WEB_ALLOWED_ORIGINS의 <n>번째 항목은 https://호스트[:포트] 모양이어야 합니다(경로 없이)`
+  - 닫힌 채 시작: `로그인 사용자(WEB_AUTH_USERS) 없이 바깥에서 열 수 있게 설정했습니다(<까닭>). python -m research_desk web --hash-password <이름>으로 사용자를 만들어 WEB_AUTH_USERS에 넣거나, 그 설정을 지우세요` — 까닭은 `WEB_HOST가 루프백 주소가 아님`, `WEB_ALLOWED_HOSTS가 있음`, `WEB_ALLOWED_ORIGINS가 있음` 중 걸린 것을 `, `로 잇는다.
+- 서버를 켜면서 찍는 줄(서버는 그대로 돈다): 로그인이 켜지면 `로그인을 켰습니다(사용자 <n>명). 브라우저가 이름과 비밀번호를 묻습니다. Basic 로그인은 비밀번호를 암호화하지 않으므로 다른 기기에서는 HTTPS 주소로만 들어오게 하세요.`, 루프백이 아닌 곳에 묶으면 `주의: WEB_HOST=<값> — 이 PC 밖에서도 암호화 없는 http로 이 서버에 닿을 수 있습니다. 동료에게는 HTTPS 주소(터널·프록시)만 알려 주세요.`, 이 PC가 아닌 `http://` 출처마다 `주의: WEB_ALLOWED_ORIGINS의 <출처>은 암호화되지 않은 http입니다. 그 주소로 로그인하면 비밀번호가 그대로 오갑니다 — https로 바꾸세요.`
+- 로그인이 켜져 있는 동안: `<시각> 웹 쓰기 요청: <이름> <메서드> <경로>`(로그인한 사용자의 GET·HEAD·OPTIONS가 아닌 요청마다, 경로의 제어 문자는 `?`), `<시각> 웹 로그인 실패: <이름|?> (<접속 주소>)`(틀린 비밀번호·모르는 이름마다). 비밀번호·머리글은 찍지 않는다. 그 밖에 uvicorn이 찍는 줄은 uvicorn의 것이다.
 
 **`prices update`의 stderr 문구.**
 - 준비 문제(4, 이 순서로 확인하고 KIS·DB를 부르지 않는다): `주가 갱신을 시작하지 않았습니다. 이유: <이유>`. 이유는 `DB 접속 설정(SUPABASE_URL, SUPABASE_SERVICE_KEY)이 없습니다` → `KIS 접속 설정(KIS_APP_KEY, KIS_APP_SECRET)이 없습니다` → `종목표 파일을 읽을 수 없습니다 (<원인>)`. 종목표 버전 불일치는 보지 않는다.

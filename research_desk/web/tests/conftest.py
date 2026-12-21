@@ -52,7 +52,9 @@ ENV = ('SUPABASE_URL', 'SUPABASE_SERVICE_KEY', 'SUPABASE_DB_URL', 'STORAGE_BASE_
        'PEERS_FISCAL_YEAR', 'PEERS_MAX_CONCURRENT_LLM', 'PEERS_PER_COMPANY_TIMEOUT_S',
        'DART_MONGO_URL', 'DART_MONGO_DB', 'DART_MONGO_COLLECTION',
        # flows (its KIS account is the prices one)
-       'FLOWS_MAX_CALLS_PER_SEC', 'KIS_TOKEN_CACHE')
+       'FLOWS_MAX_CALLS_PER_SEC', 'KIS_TOKEN_CACHE',
+       # the web command
+       'WEB_HOST', 'WEB_PORT', 'WEB_ALLOWED_HOSTS', 'WEB_ALLOWED_ORIGINS', 'WEB_AUTH_USERS')
 
 FEATURE_SERVICES = (companies_service, reports_service, coverage_service, review_service, prices_service,
                     peers_service, freshness_service, flows_service)
