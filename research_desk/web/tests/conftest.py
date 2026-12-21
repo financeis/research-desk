@@ -4,8 +4,8 @@
   - every setting a feature could read is deleted; a test that needs one sets it itself;
   - the current folder is a new temp folder, so a relative default (``./reports``,
     ``docs/stock_data/KRX_stocks_data.csv``) never reaches the real files;
-  - ``Path.home()`` is a new temp folder, so even a companies service made without a favorites
-    path cannot reach ``~/.review_viewer/favorites.json``;
+  - ``Path.home()`` is a new temp folder and ``FAVORITES_PATH`` is gone, so even a companies
+    service made without a favorites path cannot reach ``~/.review_viewer/favorites.json``;
   - ``core.db.supabase_client`` refuses: no real Supabase client, ever (a test that needs a DB
     hands out a stand-in);
   - the features' process-wide state starts fresh and is put back afterwards: the service of
@@ -54,7 +54,9 @@ ENV = ('SUPABASE_URL', 'SUPABASE_SERVICE_KEY', 'SUPABASE_DB_URL', 'STORAGE_BASE_
        # flows (its KIS account is the prices one)
        'FLOWS_MAX_CALLS_PER_SEC', 'KIS_TOKEN_CACHE',
        # the web command
-       'WEB_HOST', 'WEB_PORT', 'WEB_ALLOWED_HOSTS', 'WEB_ALLOWED_ORIGINS', 'WEB_AUTH_USERS')
+       'WEB_HOST', 'WEB_PORT', 'WEB_ALLOWED_HOSTS', 'WEB_ALLOWED_ORIGINS', 'WEB_AUTH_USERS',
+       # companies
+       'FAVORITES_PATH')
 
 FEATURE_SERVICES = (companies_service, reports_service, coverage_service, review_service, prices_service,
                     peers_service, freshness_service, flows_service)

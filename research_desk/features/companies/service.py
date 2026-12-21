@@ -8,8 +8,8 @@ Once prepared, the list is kept for the life of the process. A content hash that
 the version file, or a missing version file, only logs a warning (spec §8): the web app shows
 names and never stores the version.
 
-Favorites (spec §9.4). One JSON file, by default ``~/.review_viewer/favorites.json``; tests pass
-their own path. Turning a favorite on or off first looks the received code up in the stock list,
+Favorites (spec §9.4). One JSON file: ``FAVORITES_PATH`` when set, otherwise
+``~/.review_viewer/favorites.json`` (``settings.favorites_path()``); tests pass their own path. Turning a favorite on or off first looks the received code up in the stock list,
 zero-padded to 6 digits (spec §6), then stores the code as received. So a code that has left the
 stock list cannot be removed either (known issue, kept). Changes run one at a time under a lock.
 No DB or AI settings are needed.
@@ -34,6 +34,7 @@ from research_desk.domain.stocks import (
 )
 
 from . import favorites
+from . import settings as companies_settings
 
 logger = logging.getLogger(__name__)
 
@@ -52,8 +53,11 @@ _VERSION_PROBLEMS = {
 
 
 def default_favorites_path() -> Path:
-    """``~/.review_viewer/favorites.json``: the web app's favorites file (spec §9.4, §11)."""
-    return Path.home() / ".review_viewer" / "favorites.json"
+    """The web app's favorites file when the service gets no path (spec §9.4, §11).
+
+    ``FAVORITES_PATH`` when set, otherwise ``~/.review_viewer/favorites.json``.
+    """
+    return companies_settings.favorites_path()
 
 
 class CompaniesService:

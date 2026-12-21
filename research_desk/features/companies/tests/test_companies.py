@@ -7,7 +7,9 @@ real service on a temp stock list and a temp favorites file.
 
 New: the zero-padded existence check, the known issue for codes that left the stock list, NotReady
 and the retry on the next request, the .env re-read, version warnings, no DB or AI settings needed,
-the default favorites location, the real favorites file never touched, changes one at a time.
+the default favorites location, the real favorites file never touched, changes one at a time,
+and FAVORITES_PATH (unset or blank = the home file, ``~``, relative to the current folder, read
+when the service is made, from .env).
 """
 from __future__ import annotations
 
@@ -23,10 +25,12 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
+from research_desk.core import settings as core_settings
 from research_desk.core.settings import NotReady
 from research_desk.domain.stocks import version_file, write_version
 from research_desk.features.companies import favorites, router
 from research_desk.features.companies import service as service_module
+from research_desk.features.companies import settings as companies_settings
 from research_desk.features.companies.service import CompaniesService, default_favorites_path, get_service
 
 # The first header cell has a line break inside quotes, like the real file.
@@ -326,6 +330,79 @@ def test_get_service_makes_one_service_and_reads_nothing(fake_home, tmp_path, mo
     assert get_service() is first
     assert first.favorites_path == fake_home / ".review_viewer" / "favorites.json"
     assert list(fake_home.iterdir()) == []
+
+
+# --- FAVORITES_PATH ------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_a_blank_favorites_path_setting_means_the_home_file(fake_home, monkeypatch, value):
+    monkeypatch.setenv("FAVORITES_PATH", value)
+    assert companies_settings.favorites_path() == fake_home / ".review_viewer" / "favorites.json"
+    assert CompaniesService().favorites_path == fake_home / ".review_viewer" / "favorites.json"
+
+
+def test_the_favorites_path_setting_moves_the_file(fake_home, stock_csv, tmp_path, monkeypatch):
+    target = tmp_path / "volume" / "favorites" / "favorites.json"
+    monkeypatch.setenv("FAVORITES_PATH", str(target))
+    service = CompaniesService()
+    assert service.favorites_path == target
+    assert list(fake_home.iterdir()) == []   # creating the service still reads and writes nothing
+    assert not target.parent.exists()
+    with TestClient(build_app(service)) as client:
+        assert client.get("/api/workspace").json()["favorites"] == []
+        assert put(client, "005930", True).json() == {"favorites": ["005930"]}
+        assert put(client, "000660", True).json() == {"favorites": ["005930", "000660"]}
+    assert saved(target) == {"stocks": ["005930", "000660"]}
+    assert list(fake_home.iterdir()) == []   # the home file is never touched
+
+
+def test_the_favorites_path_setting_reads_an_existing_file(stock_csv, tmp_path, monkeypatch):
+    target = tmp_path / "favorites.json"
+    target.write_text(json.dumps({"stocks": ["016360"]}), encoding="utf-8")
+    monkeypatch.setenv("FAVORITES_PATH", str(target))
+    with TestClient(build_app(CompaniesService())) as client:
+        assert client.get("/api/workspace").json()["favorites"] == ["016360"]
+
+
+def test_a_tilde_in_the_favorites_path_setting_is_the_home_folder(fake_home, monkeypatch):
+    monkeypatch.setenv("FAVORITES_PATH", "~/desk/favorites.json")
+    assert companies_settings.favorites_path() == fake_home / "desk" / "favorites.json"
+
+
+def test_a_relative_favorites_path_setting_is_from_the_current_folder(fake_home, stock_csv, tmp_path,
+                                                                     monkeypatch):
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    monkeypatch.setenv("FAVORITES_PATH", "data/favorites.json")
+    service = CompaniesService()
+    with TestClient(build_app(service)) as client:
+        put(client, "005930", True)
+    assert saved(work / "data" / "favorites.json") == {"stocks": ["005930"]}
+    assert list(fake_home.iterdir()) == []
+
+
+def test_the_favorites_path_setting_is_read_when_the_service_is_made(fake_home, tmp_path, monkeypatch):
+    monkeypatch.setattr(service_module, "_service", None)   # restored after the test
+    first = tmp_path / "first.json"
+    monkeypatch.setenv("FAVORITES_PATH", str(first))
+    assert get_service().favorites_path == first
+    monkeypatch.setenv("FAVORITES_PATH", str(tmp_path / "second.json"))
+    assert get_service().favorites_path == first   # one service for the process
+    assert default_favorites_path() == tmp_path / "second.json"   # read when called, not at import
+
+
+def test_the_favorites_path_setting_comes_from_the_env_file(env_file, fake_home, tmp_path, monkeypatch):
+    target = tmp_path / "from-env" / "favorites.json"
+    env_file.write_text(f"FAVORITES_PATH={target}\n", encoding="utf-8")
+    assert default_favorites_path() == fake_home / ".review_viewer" / "favorites.json"
+    core_settings.load_env()   # what the web command does before the first request
+    assert default_favorites_path() == target
+
+
+def test_an_injected_favorites_path_wins_over_the_setting(fake_home, favorites_path, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAVORITES_PATH", str(tmp_path / "setting.json"))
+    assert CompaniesService(favorites_path=favorites_path).favorites_path == favorites_path
 
 
 def test_favorite_changes_run_one_at_a_time(service, stock_csv, favorites_path, monkeypatch):
