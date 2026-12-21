@@ -15,7 +15,7 @@ if ($Python) {
 } else {
     $pythonPath = Join-Path $projectRoot '.venv\Scripts\python.exe'
 }
-if (-not (Test-Path -LiteralPath $pythonPath)) {
+if (-not (Test-Path -LiteralPath $pythonPath -PathType Leaf)) {
     throw 'Create the project .venv and install requirements-workspace.txt first.'
 }
 $webExit = 1

@@ -312,7 +312,7 @@
 | 스크립트 | 인자 | 종료 코드 |
 |---|---|---|
 | `run-batches.ps1` | `-Iterations N`(기본 5), `-BatchSize N`(0이면 설정 기본값), `-MaxRetries N`(기본 2), `-RetrySleepS N`(기본 3), `-Python <경로>`; 환경 변수 `RESEARCH_DESK_PY` | 0 모두 완료 / 1 한 배치가 모든 시도에 실패 / 2 파이썬 못 찾음 / 3 `tag reset-worker` 실패 / 4 준비 문제(되돌리기·재시도 없이 즉시) |
-| `start-workspace.ps1` | `-SkipBuild`, `-Python <경로>`(기본 저장소의 `.venv`). 모르는 인자는 아무것도 실행하지 않고 1 | `python -m research_desk web`의 종료 코드로 끝난다: 0 서버가 멈춤 / 4 시작 거절(로그인 없이 바깥에 열기, 잘못된 웹 설정 — `web`의 4) / 1 `WEB_PORT`가 포트가 아님(Ctrl+C면 그 중단 코드). 명령이 종료 코드 없이 끝나면 1. 파이썬이 없거나 화면 의존성 설치·빌드가 실패하면 서버를 켜지 않고 예외로 1 |
+| `start-workspace.ps1` | `-SkipBuild`, `-Python <경로>`(기본 저장소의 `.venv`). 모르는 인자는 아무것도 실행하지 않고 1 | `python -m research_desk web`의 종료 코드로 끝난다: 0 서버가 멈춤 / 4 시작 거절(로그인 없이 바깥에 열기, 잘못된 웹 설정 — `web`의 4) / 1 `WEB_PORT`가 포트가 아님(Ctrl+C면 그 중단 코드). 명령이 종료 코드 없이 끝나면 1. 파이썬 파일이 없거나(폴더도 아니어야 한다) 화면 의존성 설치·빌드가 실패하면 서버를 켜지 않고 예외로 1 |
 | `run-prices.ps1` | `-Python <경로>`; 환경 변수 `RESEARCH_DESK_PY` | `prices update`를 돌리고, 그 종료 코드가 0일 때만 이어서 `flows update`를 돌린다. 주가가 0이 아니면 그 코드로 끝나고 수급은 건너뛴다(한 줄 `주가 갱신이 성공하지 못해 수급 갱신을 건너뜁니다. 건너뛴 날의 수급 자료는 다음 실행이 채웁니다.`). 주가가 0이면 `flows update`의 종료 코드다. 두 명령의 코드 뜻은 같다: 0 ok·partial / 1 failed·시작 거절·실행 중 오류 / 4 준비 문제(Ctrl+C면 그 중단 코드). 파이썬을 못 찾으면 아무 명령도 실행하지 않고 4(`run-batches.ps1`의 2와 다르다). 명령이 종료 코드 없이 끝나면 1 |
 
 `run-batches.ps1`은 `tag run`의 종료 코드만 본다: 0이면 다음 배치, 4면 즉시 멈춤, 그 밖이면 같은 작업자 ID로 `tag reset-worker` 후 새 작업자 ID로 재시도. 종료 코드 0·1·4로 끝날 때 출력의 마지막 줄은 `Summary: success=<n> failed_attempts=<n>`이다(2·3은 오류 문구로 끝난다).
