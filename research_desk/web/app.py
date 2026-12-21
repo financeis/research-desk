@@ -47,7 +47,8 @@ the oldest forgotten first) under an HMAC of ``이름\\0비밀번호`` with a se
 never under the header itself. Each request other than GET / HEAD / OPTIONS of a logged-in user
 leaves one line ``웹 쓰기 요청: <이름> <메서드> <경로>`` on the ``research_desk.web.audit`` logger; a
 wrong password leaves ``웹 로그인 실패: <이름> (<접속 주소>)`` there (the name only when it has the
-name shape). Neither line holds a password or a header.
+name shape; the address — the real peer, as ``serve()`` runs uvicorn with ``proxy_headers=False``
+— with control characters as ``?``). Neither line holds a password or a header.
 
 ``GET /api/health`` → ``{"status": "ok"}``, whatever feature is broken. ``FEATURES`` is the one
 place features are wired, in this order, each by ``feature_router(feature)`` (spec §13): the
@@ -349,7 +350,7 @@ class BasicLogin:
             return name
         client = scope.get('client')
         audit.warning('웹 로그인 실패: %s (%s)', name if access.valid_name(name) else '?',
-                      client[0] if client else '?')
+                      _printable(str(client[0])) if client else '?')
         await _pause_after_failure(self.failure_delay)
         return None
 

@@ -284,7 +284,7 @@ def test_serve_listens_where_the_settings_say(served, monkeypatch):
     [(app, options, (out, err))] = served
     assert out == 'Research Desk: http://127.0.0.1:9000/?view=market\n'
     assert err == ''
-    assert options == {'host': '127.0.0.1', 'port': 9000}
+    assert options == {'host': '127.0.0.1', 'port': 9000, 'proxy_headers': False}
     assert not [middleware for middleware in app.user_middleware if middleware.cls is BasicLogin]
     with TestClient(app) as client:
         assert client.get('/api/health', headers={'host': '[::1]:9000'}).status_code == 200
@@ -322,7 +322,7 @@ def test_serve_with_users_starts_with_the_login(served, monkeypatch, kim_entry):
     assert serve(parse(['web'])) == 0
     [(app, options, (out, err))] = served
     assert out == 'Research Desk: http://127.0.0.1:8520/?view=reports\n'
-    assert options == {'host': '0.0.0.0', 'port': 8520}
+    assert options == {'host': '0.0.0.0', 'port': 8520, 'proxy_headers': False}
     lines = err.splitlines()
     assert lines[0] == server.LOGIN_ON.format(count=1)
     assert lines[1] == server.OPEN_BIND.format(host='0.0.0.0')
@@ -367,7 +367,7 @@ def test_serve_reads_the_web_settings_from_dotenv(env_file, served, monkeypatch)
     env_file.write_text('WEB_PORT=9100\n', encoding='utf-8')
     assert serve(parse(['web'])) == 0
     [(_, options, (out, _))] = served
-    assert options == {'host': '127.0.0.1', 'port': 9100}
+    assert options == {'host': '127.0.0.1', 'port': 9100, 'proxy_headers': False}
     assert out == 'Research Desk: http://127.0.0.1:9100/?view=reports\n'
 
 

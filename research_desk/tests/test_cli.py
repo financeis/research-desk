@@ -331,7 +331,7 @@ def test_web_prints_the_address_then_serves_the_app_on_127_0_0_1_8520(argv, view
     [(app, options, printed_before)] = served
     assert printed_before == f'Research Desk: http://127.0.0.1:8520/?view={view}\n'
     assert isinstance(app, FastAPI)
-    assert options == {'host': '127.0.0.1', 'port': 8520}
+    assert options == {'host': '127.0.0.1', 'port': 8520, 'proxy_headers': False}   # no X-Forwarded-For
     assert {'/api/health', '/api/workspace', '/api/review', '/'} <= set(app.openapi()['paths'])
     assert {'/api/stocks/{code}/peers', '/api/peers/search', '/api/freshness'} <= set(app.openapi()['paths'])
     assert capsys.readouterr().out == ''

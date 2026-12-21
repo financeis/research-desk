@@ -55,7 +55,8 @@ def test_serve_prints_the_address_then_serves_the_app_on_127_0_0_1_8520(served, 
     assert serve(parse(['web', '--view', view])) == 0
     [(app, options, printed_before)] = served
     assert printed_before == f'Research Desk: http://127.0.0.1:8520/?view={view}\n'
-    assert options == {'host': '127.0.0.1', 'port': 8520}
+    # proxy_headers off on purpose: no X-Forwarded-For may stand in for the real client address
+    assert options == {'host': '127.0.0.1', 'port': 8520, 'proxy_headers': False}
     assert (server.HOST, server.PORT) == ('127.0.0.1', 8520)
 
 

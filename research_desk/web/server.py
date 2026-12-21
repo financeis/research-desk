@@ -9,8 +9,8 @@ stderr and 4, before uvicorn or the app is loaded. Otherwise it prints ``Researc
 <주소>/?view=<view>`` (default ``http://127.0.0.1:8520``; the loopback address for a bind to every
 address), notes on stderr when the login is on (its audit lines then go to stderr), when the bind
 is not loopback and for each plain-http added origin, then serves the app of
-``app.create_app(**settings.app_options())`` on the host and port until it is stopped, and returns
-0. A ``WEB_PORT`` that is not a port is a ValueError (exit 1). Without any ``WEB_*`` setting it is
+``app.create_app(**settings.app_options())`` on the host and port (``proxy_headers=False``: the
+client address is the real peer, never ``X-Forwarded-For``) until it is stopped, and returns 0. A ``WEB_PORT`` that is not a port is a ValueError (exit 1). Without any ``WEB_*`` setting it is
 the old command: ``127.0.0.1:8520``, no login. The view is the screen's own ``?view=`` (default
 ``reports``); it replaces the old entry points ``python -m langgraph_tagger.workspace`` /
 ``.analytics`` / ``.review_viewer``.
@@ -164,5 +164,8 @@ def serve(args: argparse.Namespace) -> int:
     for origin in chosen.plain_http_origins:
         print(PLAIN_HTTP_ORIGIN.format(origin=origin), file=sys.stderr)
     sys.stderr.flush()
-    uvicorn.run(create_app(**chosen.app_options()), host=chosen.host, port=chosen.port)
+    # proxy_headers off: uvicorn would otherwise take the client address from X-Forwarded-For
+    # when the peer is 127.0.0.1 - a tunnel or proxy on this PC would let anyone write the
+    # address the failed-login line shows. The line always shows the real peer.
+    uvicorn.run(create_app(**chosen.app_options()), host=chosen.host, port=chosen.port, proxy_headers=False)
     return 0

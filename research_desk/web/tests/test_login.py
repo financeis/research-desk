@@ -689,6 +689,16 @@ def test_a_logged_in_write_leaves_one_line_with_the_name_method_and_path(login_a
         assert PASSWORD not in record.getMessage() and token not in record.getMessage()
 
 
+async def test_the_client_address_in_a_failed_login_line_is_printable(login_app, caplog):
+    """The address comes from the server (``proxy_headers=False``: never X-Forwarded-For), yet the
+    line puts it through the same filter as a path: one line whatever it holds."""
+    transport = httpx.ASGITransport(app=login_app, client=('10.0.0.9\n웹 로그인 실패: kim (1.2.3.4)\t', 5))
+    with caplog.at_level(logging.INFO, logger=AUDIT):
+        async with httpx.AsyncClient(transport=transport, base_url='http://testserver') as client:
+            assert (await client.get('/', headers=basic('kim', 'wrong password!!'))).status_code == 401
+    assert audit_lines(caplog) == ['웹 로그인 실패: kim (10.0.0.9?웹 로그인 실패: kim (1.2.3.4)?)']
+
+
 def test_a_wrong_password_leaves_one_line_without_the_password(login_app, caplog):
     with caplog.at_level(logging.INFO, logger=AUDIT), TestClient(login_app) as client:
         client.post(UNDO, headers=basic('kim', 'wrong password!!'))
