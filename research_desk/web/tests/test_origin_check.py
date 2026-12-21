@@ -6,6 +6,10 @@
 - A write with an empty ``Origin:`` header is 403 too: it names no page this server made. Only a
   write with no ``Origin`` header at all (a script or curl on this PC) is let through as before.
 - The same on the app without arguments, on one with added origins, and behind the login.
+- The app's own pages are compared scheme, host and port (``access.origin_key``), each as
+  ``http`` or ``https``: a browser leaves the default port out (``http://localhost`` on
+  ``WEB_PORT=80``), and ``ftp://``, ``javascript://`` or a path never match. The frontend dev
+  server's pages (5173) are own pages only while there is no login.
 """
 from __future__ import annotations
 
@@ -17,6 +21,7 @@ from fastapi.testclient import TestClient
 
 from research_desk.web import access
 from research_desk.web import app as app_module
+from research_desk.web import settings as web_settings
 from research_desk.web.app import create_app
 
 from .fakes import FORBIDDEN, UNDO_UNKNOWN
@@ -98,3 +103,67 @@ async def test_no_origin_header_at_all_is_still_let_through(dist):
 def test_the_own_pages_still_write(dist):
     with TestClient(create_app(dist=dist)) as client:
         assert client.post(UNDO, headers={'origin': 'http://127.0.0.1:8520'}).json() == UNDO_UNKNOWN
+
+
+# ── the app's own pages, compared scheme, host and port ──────────────────────
+
+def settings_app(dist, **given):
+    """The app the ``web`` command makes from these web settings."""
+    return create_app(dist=dist, **web_settings.build(**given).app_options())
+
+
+@pytest.mark.parametrize('port,origins', [
+    (80, ['http://127.0.0.1', 'http://localhost', 'http://[::1]', 'http://127.0.0.1:80', 'HTTP://LOCALHOST']),
+    (443, ['https://127.0.0.1', 'https://localhost', 'https://[::1]', 'http://localhost:443',
+           'https://localhost:443']),
+])
+def test_on_a_default_port_the_own_pages_write(dist, port, origins):
+    """A browser leaves the default port (http 80, https 443) out of ``Origin``."""
+    with TestClient(settings_app(dist, port=port)) as client:
+        for origin in origins:
+            assert client.post(UNDO, headers={'origin': origin}).json() == UNDO_UNKNOWN, origin
+        for origin in ('https://localhost', 'http://localhost:8520') if port == 80 else ('http://localhost',):
+            assert client.post(UNDO, headers={'origin': origin}).json() == FORBIDDEN, origin
+
+
+NOT_A_WEB_ORIGIN = ['ftp://127.0.0.1:8520', 'javascript://127.0.0.1:8520/evil?x=1#y', 'ws://127.0.0.1:8520',
+                    'file://127.0.0.1:8520', 'chrome-extension://127.0.0.1:8520', 'http://127.0.0.1:8520/app',
+                    'http://127.0.0.1:8520?x', 'http://kim@127.0.0.1:8520', '127.0.0.1:8520', '//127.0.0.1:8520']
+
+
+@pytest.mark.parametrize('origin', NOT_A_WEB_ORIGIN)
+def test_another_scheme_or_more_than_an_origin_is_not_an_own_page(dist, origin):
+    for app in (create_app(dist=dist), settings_app(dist)):
+        with TestClient(app) as client:
+            assert client.post(UNDO, headers={'origin': origin}).json() == FORBIDDEN
+
+
+@pytest.mark.parametrize('origin', ['http://127.0.0.1:8520', 'https://127.0.0.1:8520', 'http://localhost:8520',
+                                    'http://127.0.0.1:5173', 'http://localhost:5173', 'https://localhost:5173',
+                                    'http://127.0.0.1:8520/'])
+def test_the_own_pages_still_write_over_http_or_https(dist, origin):
+    with TestClient(create_app(dist=dist)) as client:
+        assert client.post(UNDO, headers={'origin': origin}).json() == UNDO_UNKNOWN
+
+
+def test_with_the_login_the_dev_server_may_not_write(dist, kim_hash, no_pause):
+    entry = f'kim:{access.hash_password(PASSWORD)}'
+    app = settings_app(dist, auth_users=entry, allowed_hosts='desk.example.com',
+                       allowed_origins='https://desk.example.com')
+    with TestClient(app) as client:
+        for origin in ('http://localhost:5173', 'http://127.0.0.1:5173', 'https://127.0.0.1:5173'):
+            assert client.post(UNDO, headers=credentials() | {'origin': origin}).json() == FORBIDDEN, origin
+        for origin in ('http://127.0.0.1:8520', 'http://[::1]:8520', 'https://desk.example.com'):
+            assert client.post(UNDO, headers=credentials() | {'origin': origin}).json() == UNDO_UNKNOWN, origin
+
+
+def test_without_the_login_the_dev_server_still_writes(dist):
+    with TestClient(settings_app(dist)) as client:
+        for origin in ('http://localhost:5173', 'http://127.0.0.1:5173'):
+            assert client.post(UNDO, headers={'origin': origin}).json() == UNDO_UNKNOWN
+
+
+@pytest.mark.parametrize('own', [('localhost',), ('[::1]',), ('http://localhost:8520',), ('localhost:8520/x',)])
+def test_an_own_origin_that_is_not_host_port_is_refused_when_the_app_is_made(dist, own):
+    with pytest.raises(ValueError):
+        create_app(dist=dist, own_origins=own)

@@ -26,8 +26,9 @@ like every other number setting.
 What the app then accepts (``WebSettings.app_options()``):
 - hosts: ``127.0.0.1``, ``localhost``, ``testserver`` (the test client), ``[::1]``, then the added
   ones;
-- own origins, compared ``host:port`` as before: ``127.0.0.1``, ``localhost`` and ``[::1]`` on the
-  real port, and the frontend dev server ``127.0.0.1:5173``, ``localhost:5173``;
+- own origins (``host:port``, written over ``http`` or ``https``): ``127.0.0.1``, ``localhost`` and
+  ``[::1]`` on the real port, and — only without users — the frontend dev server
+  ``127.0.0.1:5173``, ``localhost:5173`` (a developer's page on this PC, never with a login on);
 - added origins, compared scheme, host and port;
 - the users (login on when there is one).
 """
@@ -186,7 +187,9 @@ def build(*, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, allowed_hosts: 
     if outside and not users:
         raise WebSettingsError(CLOSED.format(why=', '.join(outside)))
     hosts = tuple(dict.fromkeys(LOCAL_HOSTS + added_hosts))
-    own = tuple(dict.fromkeys([f'{page}:{port}' for page in OWN_PAGE_HOSTS] + list(DEV_SERVER_ORIGINS)))
+    # the frontend dev server is a developer's page on this PC: an own page only without a login
+    dev_server = [] if users else list(DEV_SERVER_ORIGINS)
+    own = tuple(dict.fromkeys([f'{page}:{port}' for page in OWN_PAGE_HOSTS] + dev_server))
     return WebSettings(host=host, port=port, allowed_hosts=hosts, own_origins=own,
                        added_origins=added_origins, users=users)
 

@@ -11,9 +11,11 @@ happens in the features. The common devices are the old app's (langgraph_tagger/
   headers or a port that is not 1 to 65535 in digits is 400 too (no browser sends either).
 - Origins: a request other than GET / HEAD / OPTIONS whose ``Origin`` is not ``127.0.0.1:8520``,
   ``localhost:8520``, ``127.0.0.1:5173`` or ``localhost:5173`` → 403 ``허용되지 않은 요청입니다.``.
-  These own pages are compared as ``host:port``, the scheme not looked at (as before); an origin
-  added with ``added_origins`` (``WEB_ALLOWED_ORIGINS``) is compared scheme, host and port
-  (``access.origin_key``). An empty ``Origin`` or one that cannot be read as an origin
+  These own pages may write over ``http`` or ``https`` (as the old ``host:port`` comparison let
+  them); like an origin added with ``added_origins`` (``WEB_ALLOWED_ORIGINS``), they are compared
+  scheme, host and port (``access.origin_key``): a default port is the same written or not
+  (``http://localhost`` is the own page on port 80), and ``ftp://``, ``javascript://`` or a path
+  match nothing. An empty ``Origin`` or one that cannot be read as an origin
   (``http://[``) is 403 too, never an error; only a write without the header goes through. The
   host check is added first and the origin check second, as before, so the origin check still
   runs first.
@@ -83,7 +85,6 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from types import ModuleType
 from typing import Collection, Mapping, Optional, Union
-from urllib.parse import urlparse
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
@@ -184,19 +185,31 @@ class HostCheck:
         await PlainTextResponse('Invalid host header', status_code=400)(scope, receive, send)
 
 
+def own_origin_keys(own_origins: Collection[str]) -> frozenset:
+    """The ``access.origin_key`` keys of the own pages ``host:port`` (``127.0.0.1:8520``,
+    ``[::1]:8520``): each as ``http`` and as ``https``, as the old ``host:port`` comparison let
+    both write. ValueError for an item that is not ``host:port``."""
+    keys = set()
+    for item in own_origins:
+        for scheme in ('http', 'https'):
+            key = access.origin_key(f'{scheme}://{item}')
+            if key is None or ':' not in item.rpartition(']')[2]:
+                raise ValueError(f'an own origin must be host:port, got {item!r}')
+            keys.add(key)
+    return frozenset(keys)
+
+
 def origin_check(own_origins: Collection[str], added_origins: Collection[access.Origin]):
     """The origin check: refuse a write (403) whose ``Origin`` is neither one of ``own_origins``
-    (``host:port``, the scheme not looked at — the loopback pages) nor one of ``added_origins``
-    (``access.origin_key`` keys: scheme, host and port all compared)."""
-    own, added = frozenset(own_origins), frozenset(added_origins)
+    (``host:port`` — the loopback pages — over ``http`` or ``https``) nor one of
+    ``added_origins``. Both are compared as ``access.origin_key`` keys: scheme, host and port, a
+    default port (http 80, https 443) the same whether written or not — so ``http://localhost``
+    is the own page on port 80, and ``ftp://``, ``javascript://`` or a path match nothing."""
+    allowed_keys = own_origin_keys(own_origins) | frozenset(added_origins)
 
     def allowed(origin: str) -> bool:
-        """Whether ``origin`` may write; never raises (``urlparse`` does on ``http://[``)."""
-        try:
-            netloc = urlparse(origin).netloc
-        except ValueError:
-            return False
-        return netloc in own or (bool(added) and access.origin_key(origin) in added)
+        """Whether ``origin`` may write; never raises (``origin_key`` reads ``http://[`` as None)."""
+        return access.origin_key(origin) in allowed_keys
 
     async def local_writes(request: Request, call_next):
         """Refuse a write from a page of another origin (403). An ``Origin`` header that names no

@@ -102,6 +102,13 @@ def test_the_own_pages_follow_the_real_port():
     assert build(port=5173).own_origins == ('127.0.0.1:5173', 'localhost:5173', '[::1]:5173')
 
 
+def test_with_the_login_the_dev_server_is_not_an_own_page(kim_entry):
+    """The frontend dev server (5173) is a developer's page on this PC: never with a login on."""
+    assert build(auth_users=kim_entry).own_origins == ('127.0.0.1:8520', 'localhost:8520', '[::1]:8520')
+    assert build(port=9000, host='0.0.0.0', auth_users=kim_entry).own_origins == (
+        '127.0.0.1:9000', 'localhost:9000', '[::1]:9000')
+
+
 @pytest.mark.parametrize('host,address', [
     ('127.0.0.1', 'http://127.0.0.1:8520'), ('localhost', 'http://localhost:8520'),
     ('::1', 'http://[::1]:8520'),

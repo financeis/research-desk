@@ -4,7 +4,8 @@ An added origin is compared scheme, host and port (``access.origin_key``: case a
 port do not matter): with only ``https://desk.example.com`` added, a write from
 ``https://desk.example.com`` or ``https://desk.example.com:443`` goes through, and one from
 ``http://desk.example.com`` (the same host over plain HTTP), another port or another host is the
-old 403. The app's own pages keep the old ``host:port`` comparison, so they still go through
+old 403. The app's own pages may write over http or https (as the old ``host:port`` comparison
+let them), so they still go through
 whatever their scheme; reads are never refused; without added origins the app is the old one.
 """
 from __future__ import annotations
