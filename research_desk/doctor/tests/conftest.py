@@ -125,6 +125,7 @@ def healthy(clean_env, monkeypatch, tmp_path):
     (tmp_path / 'sessions' / 'samstudy.session').write_bytes(b'')
     checks.FRONTEND_INDEX.parent.mkdir(parents=True)
     checks.FRONTEND_INDEX.write_text('<!doctype html>', encoding='utf-8')
+    (checks.FRONTEND_INDEX.parent / 'assets').mkdir()
     (checks.REPOSITORY / '.git').mkdir()
     ways.rest.answer = 200
     ways.catalog.answer = (frozenset(checks.names.TABLES) | {'extra_table'},

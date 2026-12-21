@@ -330,6 +330,18 @@ def test_the_screen_build_must_be_there(healthy):
     assert result.status == PROBLEM and 'npm run build' in result.detail
 
 
+def test_the_screen_build_needs_its_assets_folder_too(healthy):
+    """index.html alone (a build stopped halfway, a copied file): the web command stops as it starts."""
+    assert one('frontend').detail == 'frontend/dist/index.html과 frontend/dist/assets 폴더 있음'
+    assets = checks.FRONTEND_INDEX.parent / 'assets'
+    assets.rmdir()
+    result = one('frontend')
+    assert result.status == PROBLEM
+    assert 'frontend/dist/assets' in result.detail and 'npm run build' in result.detail
+    assets.write_text('not a folder', encoding='utf-8')
+    assert one('frontend').status == PROBLEM
+
+
 def test_the_web_starts_on_this_pc_by_default(healthy):
     result = one('web_start')
     assert result.status == OK

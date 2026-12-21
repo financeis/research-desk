@@ -243,7 +243,7 @@
 | `db_direct` | DB 직접 연결과 표 | 필수 | - | `SUPABASE_DB_URL`로 연결(5초)해 `public`의 표·DB 함수 이름만 읽어 필요한 표 15개·DB 함수 4개(`migrations/*.sql`이 만드는 것)와 맞춰 본다 |
 | `stock_list` | 종목표 버전 | 필수 | 필수 | `KRX_CSV_PATH`를 읽고 버전 정보 파일과 지문이 맞는지 |
 | `pdf_store` | PDF 보관소 | 필수 | 필수 | `STORAGE_BASE_DIR`가 있는 폴더인지. 원격 보관소가 켜져 있으면 설정이 맞는지와 버킷 확인 요청(`head_bucket`) 한 번(한 번만 시도, 5초) — 빈 버킷도 정상 |
-| `frontend` | 화면 빌드 | 필수 | 필수 | `frontend/dist/index.html`이 있는지 |
+| `frontend` | 화면 빌드 | 필수 | 필수 | `frontend/dist/index.html`(파일)과 `frontend/dist/assets`(폴더)가 둘 다 있는지 — 웹 서버가 켜지고 화면을 내주는 데 둘 다 필요하다(`assets`가 없으면 `web`이 켜지다 멈춘다) |
 | `web_start` | 웹 시작 규칙 | 필수 | 필수 | `web` 명령과 같은 규칙으로 서버가 켜질지(로그인 없이 바깥에 열리면 `문제`, 이유는 `web`의 문구 그대로) |
 | `ai_keys` | AI 키 | 선택 | 선택 | `OPENAI_API_KEY`·`ANTHROPIC_API_KEY` 중 있는 것. web은 분석 모델(`LLM_MODEL_PHASE2`)이 `codex:`이거나 그 모델의 키가 없으면 `문제` |
 | `telegram` | 텔레그램 | 선택 | - | `TELEGRAM_API_ID`(숫자)·`TELEGRAM_API_HASH`·`TELEGRAM_CHANNEL`과 세션 파일 `sessions/<TELEGRAM_SESSION_NAME, 기본 samstudy>.session`이 있는지(열지 않는다) |

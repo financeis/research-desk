@@ -10,7 +10,8 @@ class name only, and the other checks still run.
 The web start rule is the ``web`` command's own (``research_desk.web.settings.read``, imported
 when that check runs): the only module outside ``core`` and ``domain`` this area may import
 (structure rule R12). Three small facts are copied because their areas are off limits here; a test
-keeps each equal to its source: the screen build path (``web.app.DEFAULT_DIST``), the Telegram
+keeps each equal to its source: the screen build path (``web.app.DEFAULT_DIST``, with the
+``assets`` folder the app mounts — 정상 exactly when the app starts and serves it), the Telegram
 session file (``collector.settings``: ``sessions/<TELEGRAM_SESSION_NAME, default samstudy>``
 plus Telethon's ``.session``), and the codex lookup (``core.llm``: ``CODEX_BIN``, else PATH).
 """
@@ -43,6 +44,7 @@ EXIT_READY, EXIT_NOT_READY = 0, 4
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 FRONTEND_INDEX = REPOSITORY / 'frontend' / 'dist' / 'index.html'
+FRONTEND_ASSETS = 'assets'   # the folder next to index.html that the web app mounts at /assets
 SESSIONS_DIR = Path('sessions')
 DEFAULT_SESSION_NAME = 'samstudy'
 SESSION_EXTENSION = '.session'
@@ -198,10 +200,16 @@ def check_pdf_store(profile: str, env_file: bool) -> Outcome:
 
 
 def check_frontend(profile: str, env_file: bool) -> Outcome:
-    if FRONTEND_INDEX.is_file():
-        return OK, 'frontend/dist/index.html 있음'
-    return PROBLEM, ('화면 빌드(frontend/dist/index.html)가 없습니다. frontend 폴더에서 npm ci와 '
-                     'npm run build를 실행하세요(scripts/start-workspace.ps1도 빌드합니다)')
+    # What the web app needs to start and serve the screen: index.html, and the assets folder it
+    # mounts at /assets whenever dist exists (without it the web command stops as it starts).
+    if not FRONTEND_INDEX.is_file():
+        return PROBLEM, ('화면 빌드(frontend/dist/index.html)가 없습니다. frontend 폴더에서 npm ci와 '
+                         'npm run build를 실행하세요(scripts/start-workspace.ps1도 빌드합니다)')
+    if not (FRONTEND_INDEX.parent / FRONTEND_ASSETS).is_dir():
+        return PROBLEM, ('화면 빌드가 덜 됐습니다(frontend/dist/assets 폴더가 없어 web 명령이 켜지다 멈춥니다). '
+                         'frontend 폴더에서 npm run build를 끝까지 다시 실행하세요'
+                         '(scripts/start-workspace.ps1도 빌드합니다)')
+    return OK, 'frontend/dist/index.html과 frontend/dist/assets 폴더 있음'
 
 
 def check_web_start(profile: str, env_file: bool) -> Outcome:

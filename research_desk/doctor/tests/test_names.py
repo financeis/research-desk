@@ -8,6 +8,9 @@ import shutil
 import sys
 from pathlib import Path
 
+import pytest
+from fastapi.testclient import TestClient
+
 import research_desk
 from research_desk.collector import settings as collector_settings
 from research_desk.core import llm
@@ -83,6 +86,27 @@ def test_the_migration_reader_sees_through_comments_and_spellings(tmp_path, monk
 def test_the_screen_build_path_is_the_web_apps():
     assert FRONTEND_INDEX == web_app.DEFAULT_DIST / 'index.html'
     assert REPOSITORY == Path(research_desk.__file__).resolve().parent.parent
+
+
+@pytest.mark.parametrize('layout', ['nothing', 'empty folder', 'index only', 'assets only', 'index and assets'])
+def test_the_screen_build_is_ready_exactly_when_the_web_app_starts_and_serves_it(monkeypatch, tmp_path, layout):
+    """The check says 정상 exactly when the web app starts on that folder and serves the screen."""
+    dist = tmp_path / 'build' / 'dist'
+    if layout != 'nothing':
+        dist.mkdir(parents=True)
+    if 'index' in layout:
+        (dist / 'index.html').write_text('<!doctype html>', encoding='utf-8')
+    if 'assets' in layout:
+        (dist / 'assets').mkdir()
+    monkeypatch.setattr(checks, 'FRONTEND_INDEX', dist / 'index.html')
+    status, detail = checks.check_frontend('web', False)
+    try:
+        with TestClient(web_app.create_app(dist=dist)) as client:
+            serves = client.get('/').status_code == 200
+    except RuntimeError:   # Starlette refuses a dist folder without its assets folder
+        serves = False
+    assert (status == checks.OK) == serves, (layout, status, detail)
+    assert serves == (layout == 'index and assets')
 
 
 def test_the_session_file_is_the_collectors(monkeypatch):
