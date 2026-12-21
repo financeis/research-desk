@@ -39,6 +39,7 @@ saved comparisons belong to the analysis feature, and the tagger does not read i
 """
 from __future__ import annotations
 
+import asyncio
 import itertools
 import json
 import os
@@ -443,7 +444,9 @@ async def run(sb, criteria: Sequence[str], *, dictionary: PublisherDictionary, a
     rows differ from the re-checked rows; any other error propagates.
     """
     rows = await sb.fetch(sql.REQUEUE_CANDIDATES_SQL)
-    selection = select(rows, criteria, dictionary)
+    # The first-page checks may download PDFs (each up to pdfstore.cache_download_bound_s): in a
+    # worker thread, so the event loop (and the DB connection on it) is never blocked.
+    selection = await asyncio.to_thread(select, rows, criteria, dictionary)
     report: dict[str, Any] = {
         "mode": "apply" if apply else "preview",
         "selected": dict(selection.counts),

@@ -1106,6 +1106,31 @@ def test_the_first_page_check_still_says_no_for_a_broken_or_odd_file(tagger_env,
 
 
 @pytest.mark.parametrize("apply", [False, True], ids=["preview", "apply"])
+def test_the_first_page_checks_run_off_the_event_loop(env, table, pages, monkeypatch, capsys, apply):
+    """Each check may download a PDF (up to cache_download_bound_s): never on the event loop, so
+    the DB connection's keepalives and timeouts keep running meanwhile."""
+    import asyncio
+    import threading
+    table.rows = {1: make_row(1, tagging_status="review_needed", tagging_notes=UNREADABLE),
+                  2: make_row(2, tagging_status="review_needed", tagging_notes=UNREADABLE)}
+    seen = []
+
+    def renders(file_path):
+        try:
+            asyncio.get_running_loop()
+            on_loop = True
+        except RuntimeError:
+            on_loop = False
+        seen.append((on_loop, threading.current_thread() is threading.main_thread()))
+        return True
+
+    monkeypatch.setattr(requeue, "first_page_renders", renders)
+    code, out, _ = requeue_cmd(capsys, "--unreadable", *(["--apply"] if apply else []))
+    assert code == 0 and report(out)["selected"] == {"unreadable": 2}
+    assert seen == [(False, False), (False, False)]
+
+
+@pytest.mark.parametrize("apply", [False, True], ids=["preview", "apply"])
 def test_a_pdf_store_that_cannot_be_reached_stops_unreadable_with_1(env, table, pages, backups, capsys,
                                                                     monkeypatch, apply):
     """Not "no page": nothing is counted as skipped, nothing is backed up or written."""
