@@ -51,7 +51,7 @@ def remote_store(monkeypatch, **overrides) -> "FakeS3":
         else:
             monkeypatch.setenv(name, value)
     fake = FakeS3(bucket=REMOTE_ENV["STORAGE_S3_BUCKET"])
-    monkeypatch.setattr(pdfstore, "_build_client", lambda remote: fake)
+    monkeypatch.setattr(pdfstore, "_build_client", lambda remote, purpose: fake)
     pdfstore.reset_clients()
     return fake
 

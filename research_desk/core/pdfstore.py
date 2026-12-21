@@ -15,12 +15,13 @@ normalized — some stored names have decomposed (NFD) Hangul and must keep it.
   ``resolve_in_storage`` (outside the folder or not ``.pdf`` → ``PDFNotFound(NOT_IN_STORAGE)``); a
   file in the folder is returned as it is (never checked again); a missing one is
   ``PDFNotFound(FILE_MISSING)`` when off, and downloaded when on (missing in the bucket too →
-  ``FILE_MISSING``). Blocking: call it from a thread, not from an event loop.
+  ``FILE_MISSING``). Blocking: call it from a thread, not from an event loop. Its download uses
+  the CACHE client and ends, done or failed, within ``cache_download_bound_s()`` (45 s).
 - ``upload_pdf(relative, path)``: one PUT with ``Content-MD5`` when on, nothing when off.
 - ``put_file``, ``download_to``, ``remote_listing``, ``object_name``, ``etag_matches``: what the
-  ``pdfs`` commands use.
+  ``pdfs`` commands use (the BULK client: generous timeouts and retries).
 
-Any other remote failure (connection, permission, a short or corrupt download) is
+Any other remote failure (connection, permission, a short, slow or corrupt download) is
 ``StorageUnavailable``. Its text names the operation and the error code only: never the access
 keys or the endpoint (which holds the account id), and it is raised without the boto exception
 attached. ``boto3`` is imported only when a client is made, so commands that do not use the bucket
@@ -35,6 +36,7 @@ import os
 import re
 import secrets
 import threading
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -59,14 +61,45 @@ REQUIRED_WHEN_ON = ("STORAGE_S3_ENDPOINT", "STORAGE_S3_BUCKET", "STORAGE_S3_ACCE
 # http:// is allowed only for a store on this PC (a rehearsal with a local S3-compatible server).
 LOCAL_HOSTS = ("127.0.0.1", "localhost")
 
-# The client: fixed, not settings. Retries are botocore's "standard" mode; the pool is larger than
-# the most uploads ``pdfs push`` runs at once (MAX_PUSH_CONCURRENCY in collector/archive.py).
+# The clients: fixed, not settings, one per settings and purpose. Retries are botocore's "standard"
+# mode (each wait between tries ≤ min(1 s × 2^(try-1), 20 s), + at most 5 s when the store sends
+# x-amz-retry-after).
+#
+# BULK — the pdfs commands (put_file, download_to, remote_listing) and the collector's upload:
+# generous, so an 80 MB PUT through a slow uplink, or a proxy that holds the whole body before it
+# answers, does not time out. Connect 10 s, each socket wait 60 s, 5 retries (6 tries). The pool is
+# larger than the most uploads ``pdfs push`` runs at once (MAX_PUSH_CONCURRENCY in
+# collector/archive.py).
+BULK = "bulk"
 CONNECT_TIMEOUT_S = 10
 READ_TIMEOUT_S = 60
 MAX_RETRIES = 5
 MAX_POOL_CONNECTIONS = 40
-CHUNK_BYTES = 1024 * 1024
+#
+# CACHE — local_pdf (the tagger, the web, tag requeue): a download must end, done or failed, well
+# inside the tagger's row deadline (PER_ROW_DEADLINE_S, 90 s by default). The tagger gives up a row
+# at its deadline but cannot stop the worker thread, and the process waits for that thread before
+# it exits. Worst case with no byte arriving (cache_download_bound_s):
+#   get_object until its headers: 2 tries × (connect 5 + first byte 10)              = 30 s
+#     + the one wait between the tries ≤ min(1 × 2⁰, 20) + 5                          =  6 s → 36 s
+#   the body, read in PIECE_BYTES pieces: before each piece the download fails once
+#     CACHE_DEADLINE_S (35 s) has passed since it started; a piece with no byte for 10 s
+#     fails at once                                                                  → 35 + 10 = 45 s
+#   a download ends within max(36, 45) = 45 s, half the row deadline.
+# Not bounded by this: name lookup (DNS, the system's own timeout) and a server that keeps sending a
+# byte just under every 10 s. A file must come down within CACHE_DEADLINE_S: 80 MB needs about
+# 18 Mbit/s.
+CACHE = "cache"
+CACHE_CONNECT_TIMEOUT_S = 5
+CACHE_READ_TIMEOUT_S = 10
+CACHE_MAX_RETRIES = 1
+CACHE_DEADLINE_S = 35
+_MAX_BACKOFF_S = 20               # botocore standard mode: the cap of one wait
+_RETRY_AFTER_EXTRA_S = 5          # botocore standard mode: the most x-amz-retry-after adds
+CHUNK_BYTES = 1024 * 1024         # reading a local file for its md5
+PIECE_BYTES = 64 * 1024           # one read of a download body
 _QUIET_LOGGERS = ("boto3", "botocore", "urllib3", "s3transfer")
+_clock = time.monotonic           # tests move it
 
 # ── texts ────────────────────────────────────────────────────────────────────
 CONFIG_PREFIX = "PDF 보관소 설정 오류: "
@@ -83,6 +116,7 @@ BOTO3_MISSING = "boto3가 설치되어 있지 않습니다(pip install -r requir
 UNAVAILABLE = "PDF 보관소 요청이 실패했습니다: {operation} ({detail})"
 SHORT_DOWNLOAD = "받은 크기가 보관소가 알려 준 크기와 다릅니다"
 CORRUPT_DOWNLOAD = "받은 내용의 지문(md5)이 보관소의 ETag와 다릅니다"
+TOO_SLOW = "받기가 {seconds}초 안에 끝나지 않았습니다"
 STORED_DIFFERS = "보관소가 돌려준 ETag가 올린 파일의 md5와 다릅니다"
 
 _BUCKET_RE = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
@@ -221,8 +255,9 @@ def local_pdf(relative: StrPath) -> Path:
     PDFNotFound(NOT_IN_STORAGE): outside the folder or not ``.pdf``. PDFNotFound(FILE_MISSING): not
     in the folder (or a folder of that name) and, with the remote on, not in the bucket either.
     StorageConfigError: a wrong remote setting (checked first, even for a file in the folder).
-    StorageUnavailable: the bucket could not be read. Two threads asking for the same missing file
-    download it once: the second waits, then finds the file.
+    StorageUnavailable: the bucket could not be read, or the download did not end within
+    CACHE_DEADLINE_S (the CACHE client: see cache_download_bound_s). Two threads asking for the same
+    missing file download it once: the second waits, then finds the file.
     """
     from research_desk.core import pdf
 
@@ -237,8 +272,18 @@ def local_pdf(relative: StrPath) -> Path:
             return path
         if path.exists():
             raise pdf.PDFNotFound(pdf.FILE_MISSING)
-        _fetch(remote, name, path)
+        _fetch(remote, name, path, purpose=CACHE)
     return path
+
+
+def cache_download_bound_s() -> float:
+    """The longest a ``local_pdf`` download can take, done or failed, with no byte arriving: the
+    arithmetic in the comment at CACHE above."""
+    tries = CACHE_MAX_RETRIES + 1
+    waits = sum(min(2 ** number, _MAX_BACKOFF_S) + _RETRY_AFTER_EXTRA_S
+                for number in range(CACHE_MAX_RETRIES))
+    headers = tries * (CACHE_CONNECT_TIMEOUT_S + CACHE_READ_TIMEOUT_S) + waits
+    return max(headers, CACHE_DEADLINE_S + CACHE_READ_TIMEOUT_S)
 
 
 def upload_pdf(relative: StrPath, path: StrPath) -> None:
@@ -284,13 +329,18 @@ def reset_clients() -> None:
         _CLIENTS.clear()
 
 
-def _build_client(remote: RemoteSettings):
-    """A boto3 S3 client for ``remote`` (boto3 is imported here, on first use)."""
+def _build_client(remote: RemoteSettings, purpose: str):
+    """A boto3 S3 client for ``remote`` (boto3 is imported here, on first use): the BULK or the
+    CACHE timeouts and retries (see the comments at BULK and CACHE)."""
     import boto3
     from botocore.config import Config
 
     for name in _QUIET_LOGGERS:   # not even with -v: their DEBUG lines carry headers and URLs
         logging.getLogger(name).setLevel(logging.WARNING)
+    if purpose == CACHE:
+        connect, read, retries = CACHE_CONNECT_TIMEOUT_S, CACHE_READ_TIMEOUT_S, CACHE_MAX_RETRIES
+    else:
+        connect, read, retries = CONNECT_TIMEOUT_S, READ_TIMEOUT_S, MAX_RETRIES
     config = Config(
         signature_version="s3v4",
         s3={"addressing_style": "path"},
@@ -299,9 +349,9 @@ def _build_client(remote: RemoteSettings):
         # check is our own Content-MD5 on PUT and md5 = ETag after GET.
         request_checksum_calculation="when_required",
         response_checksum_validation="when_required",
-        connect_timeout=CONNECT_TIMEOUT_S,
-        read_timeout=READ_TIMEOUT_S,
-        retries={"max_attempts": MAX_RETRIES, "mode": "standard"},
+        connect_timeout=connect,
+        read_timeout=read,
+        retries={"max_attempts": retries, "mode": "standard"},
         max_pool_connections=MAX_POOL_CONNECTIONS,
         ignore_configured_endpoint_urls=True,
     )
@@ -315,14 +365,14 @@ def _build_client(remote: RemoteSettings):
     )
 
 
-def _client(remote: RemoteSettings):
-    """One client per settings for the whole process (boto3 clients are thread-safe)."""
-    key = (remote.endpoint, remote.region, remote.access_key_id, remote.secret_access_key)
+def _client(remote: RemoteSettings, purpose: str = BULK):
+    """One client per settings and purpose for the whole process (boto3 clients are thread-safe)."""
+    key = (remote.endpoint, remote.region, remote.access_key_id, remote.secret_access_key, purpose)
     with _CLIENTS_LOCK:
         client = _CLIENTS.get(key)
         if client is None:
             try:
-                client = _build_client(remote)
+                client = _build_client(remote, purpose)
             except ImportError:
                 raise StorageConfigError(BOTO3_MISSING) from None
             except Exception as exc:
@@ -420,28 +470,29 @@ def put_file(name: str, path: StrPath, md5: Optional[bytes] = None) -> str:
 
 
 def download_to(name: str, target: StrPath) -> int:
-    """Download ``<prefix><name>`` to ``target`` (same checks as the cache); its size.
+    """Download ``<prefix><name>`` to ``target`` (same checks as the cache; the BULK client, no
+    deadline: ``pdfs verify --sample`` takes the largest object too); its size.
 
     PDFNotFound(FILE_MISSING) when there is no such object. StorageConfigError when the remote is
     off.
     """
     remote = _required_remote()
     target = Path(target)
-    return _fetch(remote, name, target)
+    return _fetch(remote, name, target, purpose=BULK)
 
 
-def _fetch(remote: RemoteSettings, name: str, target: Path) -> int:
+def _fetch(remote: RemoteSettings, name: str, target: Path, *, purpose: str) -> int:
     """Download into a temporary ``~<12 hex>.part`` beside ``target``, then ``os.replace``.
 
     The size must be the object's ContentLength and, for a single-PUT object, the md5 its ETag.
     Any failure removes the temporary file and leaves ``target`` as it was. When ``os.replace``
     is refused (Windows: another reader holds the file) and ``target`` is already there with the
-    same size, that file is kept.
+    same size, that file is kept. ``purpose``: the client, and for CACHE the CACHE_DEADLINE_S.
     """
     target.parent.mkdir(parents=True, exist_ok=True)
     temp = target.parent / f"~{secrets.token_hex(6)}.part"
     try:
-        size = _download(remote, name, temp)
+        size = _download(remote, name, temp, purpose)
         try:
             os.replace(temp, target)
         except PermissionError:
@@ -456,10 +507,12 @@ def _fetch(remote: RemoteSettings, name: str, target: Path) -> int:
             logger.warning("could not remove a temporary download file: %s", temp.name)
 
 
-def _download(remote: RemoteSettings, name: str, temp: Path) -> int:
+def _download(remote: RemoteSettings, name: str, temp: Path, purpose: str) -> int:
     from research_desk.core import pdf
 
-    client = _client(remote)
+    started = _clock()
+    deadline = CACHE_DEADLINE_S if purpose == CACHE else None
+    client = _client(remote, purpose)
     try:
         response = client.get_object(Bucket=remote.bucket, Key=remote.prefix + name)
     except Exception as exc:
@@ -472,9 +525,12 @@ def _download(remote: RemoteSettings, name: str, temp: Path) -> int:
     digest = hashlib.md5()
     size = 0
     try:
-        chunks = body.iter_chunks(CHUNK_BYTES)
+        chunks = body.iter_chunks(PIECE_BYTES)
         with open(temp, "xb") as out:
             while True:
+                if deadline is not None and _clock() - started > deadline:
+                    raise _unavailable(remote, "get_object",
+                                       reason=TOO_SLOW.format(seconds=deadline))
                 try:
                     chunk = next(chunks)
                 except StopIteration:

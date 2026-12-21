@@ -502,7 +502,7 @@ def test_without_boto3_push_and_verify_are_not_ready(command, capsys, reports, s
                                                      monkeypatch):
     add(reports, storage, 1, '1_a.pdf')
 
-    def no_boto3(remote):
+    def no_boto3(remote, purpose):
         raise ImportError("No module named 'boto3'")
 
     monkeypatch.setattr(pdfstore, '_build_client', no_boto3)

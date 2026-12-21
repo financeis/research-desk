@@ -28,7 +28,7 @@ def _env_file_off(monkeypatch):
     monkeypatch.setattr(settings, "ENV_FILE_PATH", None)
 
 
-def _no_real_s3_client(remote):
+def _no_real_s3_client(remote, purpose):
     raise AssertionError("a test tried to make a real S3 client; use core/tests/fake_s3.py")
 
 

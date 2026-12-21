@@ -564,3 +564,13 @@ async def test_paths_with_a_root_or_drive_are_read_as_before_not_from_the_store(
     await extract_pdf({"file_path": "/reports/any.pdf"})
     assert seen == [_resolve("/reports/any.pdf")]
     assert bucket.calls == []
+
+
+def test_a_download_ends_well_inside_the_row_deadline():
+    """The cache download (core.pdfstore's "cache" client and its deadline) ends, done or failed,
+    within half the default row deadline: a store that stops answering never keeps a worker thread
+    past its row (asyncio.wait_for cannot stop the thread, and the process waits for it)."""
+    from research_desk.core import pdfstore
+    from research_desk.tagger import settings as tagger_settings
+
+    assert pdfstore.cache_download_bound_s() <= tagger_settings.DEFAULT_PER_ROW_DEADLINE_S / 2

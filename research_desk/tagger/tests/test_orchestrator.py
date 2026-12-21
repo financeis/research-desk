@@ -252,7 +252,7 @@ def test_aggregate_review_reasons_handles_llm_refusal_with_detail():
 
 _REPORT_KEYS = [
     "model", "processed", "auto", "review_needed", "confidence", "oos", "review_reasons",
-    "transient_errors", "deadline_errors", "unhandled_errors",
+    "transient_errors", "deadline_errors", "unhandled_errors", "storage_errors",
     "page_image", "page_image_unsupported", "publisher_suspect",
     "dry_run", "batch_size",
 ]
@@ -499,7 +499,8 @@ async def test_a_normal_batch_report_has_the_counts_but_no_rows(krx, mock_llm_cl
 async def test_a_pdf_store_that_cannot_be_reached_puts_the_row_back_to_pending(
         krx, mock_llm_client, mock_supabase, tmp_path, monkeypatch):
     """StorageUnavailable is not "unreadable": the row is not tagged, it goes back to pending
-    (the broad except: ``unhandled``) and the batch goes on."""
+    and the batch goes on. It is counted on its own (``storage_errors``), not as ``unhandled``,
+    so ``tag run`` can tell a batch the store stopped from one with a bug."""
     from research_desk.core.tests.fake_s3 import REMOTE_SECRETS, client_error, remote_store
     monkeypatch.setenv("STORAGE_BASE_DIR", str(tmp_path / "reports"))
     bucket = remote_store(monkeypatch)
@@ -514,10 +515,51 @@ async def test_a_pdf_store_that_cannot_be_reached_puts_the_row_back_to_pending(
         model="gpt-5.4-mini", max_concurrent_llm=4, worker_id="w1",
     )
 
-    assert report["unhandled_errors"] == 1 and report["review_needed"] == 0
+    assert report["storage_errors"] == 1 and report["unhandled_errors"] == 0
+    assert report["processed"] == 1 and report["review_needed"] == 0
     assert any("tagging_status='pending'" in sql and args == (31,)
                for sql, args in mock_supabase.executed)
     assert not any("UPDATE reports" in sql and "review_needed" in str(args)
                    for sql, args in mock_supabase.executed)
     mock_llm_client.parse.assert_not_called()
     assert not [s for s in REMOTE_SECRETS if any(s in str(x) for x in mock_supabase.executed)]
+
+
+def test_a_store_failure_is_counted_apart_from_the_other_errors():
+    from research_desk.tagger.orchestrator import _aggregate
+
+    results = [*_MIXED_RESULTS,
+               {"id": 10, "error": "storage_unavailable",
+                "detail": "PDF 보관소 요청이 실패했습니다: get_object (InternalError HTTP 500)"}]
+    rep = _aggregate(results, model="m", batch_size=10, dry_run=True)
+
+    assert rep["processed"] == 10
+    assert (rep["transient_errors"], rep["deadline_errors"], rep["unhandled_errors"],
+            rep["storage_errors"]) == (1, 1, 1, 1)
+    assert rep["rows"][-1] == {
+        "id": 10, "error": "storage_unavailable",
+        "detail": "PDF 보관소 요청이 실패했습니다: get_object (InternalError HTTP 500)"}
+
+
+@pytest.mark.asyncio
+async def test_a_batch_the_store_stopped_counts_every_row_as_a_store_failure(
+        krx, mock_llm_client, mock_supabase, tmp_path, monkeypatch):
+    """Every row of the batch needs a download and the store answers none: all rows are
+    ``storage_errors`` (and back to pending), none ``unhandled``."""
+    from research_desk.core.tests.fake_s3 import client_error, remote_store
+    monkeypatch.setenv("STORAGE_BASE_DIR", str(tmp_path / "reports"))
+    bucket = remote_store(monkeypatch)
+    bucket.errors["get_object"] = client_error("AccessDenied", 403, "GetObject")
+    mock_supabase.queue_fetch([_row(n, file_path=f"{n}_x.pdf") for n in (41, 42, 43)])
+
+    report = await run_batch(
+        sb=mock_supabase, client=mock_llm_client, krx=krx,
+        taxonomy_version="KRX@2026-05-08",
+        batch_size=10, dry_run=False, row_ids=[],
+        model="gpt-5.4-mini", max_concurrent_llm=2, worker_id="w1",
+    )
+
+    assert (report["processed"], report["storage_errors"], report["unhandled_errors"]) == (3, 3, 0)
+    reverted = sorted(args[0] for sql, args in mock_supabase.executed
+                      if "tagging_status='pending'" in sql and "id=$1" in sql)
+    assert reverted == [41, 42, 43]

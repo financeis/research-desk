@@ -604,3 +604,43 @@ def test_inspect_and_reset_worker_do_not_check_the_pdf_store(tagger_env, backend
     tagger_env.setenv("SUPABASE_DB_URL", "postgresql://tester@127.0.0.1:1/never")
     tagger_env.setenv("STORAGE_REMOTE", "minio")
     assert main(argv) == 0
+
+
+# ── a batch the PDF store stopped: report, then exit 1 (it clears once the store answers) ─
+
+STORE_UNREACHABLE = ("PDF 보관소에 닿지 못해 가져간 행을 하나도 분류하지 못했습니다(모두 분류 대기로 "
+                     "되돌렸습니다). 보관소 접속(네트워크·권한)을 확인한 뒤 다시 실행하세요.")
+
+
+def _store_report(processed, storage_errors, **others):
+    return {"model": "m", "processed": processed, "auto": 0, "review_needed": 0,
+            "unhandled_errors": 0, "storage_errors": storage_errors, **others}
+
+
+def test_run_exits_1_when_the_store_stopped_every_row_it_took(env, backend, capsys):
+    backend.report = _store_report(10, 10)
+    assert main(["tag", "run", "--worker-id", "w-9"]) == 1
+    out, err = capsys.readouterr()
+    assert json.loads(out) == {**backend.report, "worker_id": "w-9"}     # the report as usual
+    assert err == STORE_UNREACHABLE + "\n"
+
+
+@pytest.mark.parametrize("report", [
+    _store_report(10, 9, auto=1),        # one row read: the store answers
+    _store_report(0, 0),                 # nothing taken
+    {"model": "m", "processed": 2, "auto": 2, "review_needed": 0},   # a report without the key
+], ids=["some-rows-read", "nothing-taken", "no-store-key"])
+def test_run_exits_0_unless_every_row_failed_on_the_store(env, backend, capsys, report):
+    backend.report = report
+    assert main(TAGGING["run"]) == 0
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("argv", [TAGGING["run-dry-run"], TAGGING["run-row-ids"]],
+                         ids=["dry-run", "row-ids"])
+def test_rows_that_were_not_claimed_keep_exit_0(env, backend, capsys, argv):
+    """--dry-run and --row-ids take no row (nothing to revert, nothing to loop over): the report
+    shows the store failures and the run ends 0 as before."""
+    backend.report = _store_report(2, 2)
+    assert main(argv) == 0
+    assert capsys.readouterr().err == ""

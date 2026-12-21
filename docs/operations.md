@@ -157,6 +157,7 @@ powershell -File scripts\run-batches.ps1 -Iterations N -BatchSize 10
 |---|---|
 | LLM 429·5xx·시간 초과·네트워크 오류 (Anthropic/OpenAI) | 분류기가 그 행을 `pending`으로 되돌림 → 다음 배치에서 재시도 |
 | 행 하나가 90초(`PER_ROW_DEADLINE_S`) 초과 | 위와 같음 |
+| 원격 PDF 보관소에 닿지 못함(네트워크·권한·보관소 장애, 받기가 35초 안에 안 끝남) | 그 행을 `pending`으로 되돌리고 배치 보고의 `storage_errors`로 셈. 배치에서 가져간 행이 **모두** 그렇게 실패하면 `tag run`이 보고를 낸 뒤 1로 끝남 → 스크립트가 되돌리기·재시도를 하고, 3번 다 그러면 1로 멈춤(같은 행을 성공처럼 끝없이 다시 잡지 않는다) |
 | 실행 자체가 비정상 종료(크래시) | 스크립트가 그 작업자 ID의 행만 되돌리고(`tag reset-worker`) 최대 2회 재시도 |
 | 글자가 없는 PDF(쪽 전체가 그림) | 분류기가 1쪽 그림을 AI에게 보여 주고 `medium` + 메모 `page_image`로 마감. 그림도 못 만들면 검토 대기(`first_page_unreadable`) |
 | AI가 사전에 없는 발행처 이름을 답함 | 분류기가 발행처를 비워서 저장(행은 실패하지 않음). 파일 이름 표기와 다르거나 모르면 `medium` + 메모 `publisher_suspect:…` |
@@ -212,7 +213,7 @@ python -m research_desk peers inspect
 
 **다시 분류하는 동안.** `tag requeue --apply` 뒤 백필이 도는 동안에는 대기·검토 숫자가 크게 바뀌는 것이 정상이다. 이때 비율 감시는 다시 분류된 행끼리만 한다.
 
-**배치 보고에서 볼 것.** 키가 틀리거나 만료돼 모든 LLM 호출이 거절돼도 `tag run`은 0으로 끝나고 행은 모두 `pending`으로 돌아간다. 반복 실행 스크립트는 멈추지 않고 다음 배치를 계속 돈다. 배치 JSON의 `auto`·`review_needed`가 0이고 `unhandled_errors`나 `transient_errors`가 배치 크기만큼이면 스크립트를 Ctrl+C로 멈추고 키·로그인·공급자 상태를 확인한다. 같은 행이 매번 오류를 내면 되돌려진 뒤 다음 배치에서 다시 먼저 잡혀 배치마다 한 자리를 차지한다(자동으로 검토로 넘기는 장치는 없다).
+**배치 보고에서 볼 것.** 키가 틀리거나 만료돼 모든 LLM 호출이 거절돼도 `tag run`은 0으로 끝나고 행은 모두 `pending`으로 돌아간다. 반복 실행 스크립트는 멈추지 않고 다음 배치를 계속 돈다. 배치 JSON의 `auto`·`review_needed`가 0이고 `unhandled_errors`나 `transient_errors`가 배치 크기만큼이면 스크립트를 Ctrl+C로 멈추고 키·로그인·공급자 상태를 확인한다. 원격 PDF 보관소는 다르다: 가져간 행이 모두 보관소에 닿지 못해 실패하면(`storage_errors` = `processed`) `tag run`이 1로 끝나 스크립트가 재시도 뒤 스스로 멈춘다. `storage_errors`가 일부만이면 계속 돈다 — 계속 0이 아니면 보관소 접속을 본다. 같은 행이 매번 오류를 내면 되돌려진 뒤 다음 배치에서 다시 먼저 잡혀 배치마다 한 자리를 차지한다(자동으로 검토로 넘기는 장치는 없다).
 
 ## AI 모델 구성
 

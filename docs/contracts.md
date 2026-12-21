@@ -175,7 +175,7 @@
 | 명령 | 인자 | 출력 | 종료 코드 |
 |---|---|---|---|
 | `collect` | `--cutoff-days N` 또는 `--backfill-days N`(같이 못 씀), `--dry-run`, `-v/--verbose` | 로그. 설정 누락 시 stderr `Config error: Missing required env var: <이름>`, 원격 PDF 보관소 설정이 틀리면 `Config error: PDF 보관소 설정 오류: <이유>`(둘 다 1). 보관소가 켜져 있으면 새 PDF마다 행을 쓰기 전에 보관소에 올리고, 올리기가 실패한 메시지는 실패 기록이 된다 | 0 성공 / 1 전체 실패 / 2 일부 실패 |
-| `tag run` | `--batch-size N`, `--model M`, `--dry-run`, `--row-ids 1,2,3`, `--max-concurrent-llm N`, `--worker-id W` | stdout에 배치 JSON 보고(아래 "분류 배치 보고", `worker_id` 포함). 원격 PDF 보관소에 닿지 못한 행은 `unhandled_errors`로 세고 `pending`으로 되돌린다(종료 코드는 0) | 0 / 4 준비 문제 / 1 |
+| `tag run` | `--batch-size N`, `--model M`, `--dry-run`, `--row-ids 1,2,3`, `--max-concurrent-llm N`, `--worker-id W` | stdout에 배치 JSON 보고(아래 "분류 배치 보고", `worker_id` 포함). 원격 PDF 보관소에 닿지 못한 행은 `storage_errors`로 세고 `pending`으로 되돌린다. `--dry-run`·`--row-ids`가 아닌 실행에서 가져간 행이 모두 그렇게 실패하면 보고를 낸 뒤 stderr 한 줄 `PDF 보관소에 닿지 못해 가져간 행을 하나도 분류하지 못했습니다(모두 분류 대기로 되돌렸습니다). 보관소 접속(네트워크·권한)을 확인한 뒤 다시 실행하세요.`와 1(기다리면 풀리는 상태) | 0 / 4 준비 문제 / 1 |
 | `tag inspect` | 없음 | `{"pending", "processing", "auto", "review_needed", "verified", "oos_total", "last_24h"}` | 0 / 4 / 1 |
 | `tag escalate` | `--since ISO시각`(필수), `--model M`, `--max-concurrent-llm N` | 대상 없음 `{"escalated": 0, "since": "<받은 값>"}`, 있으면 run과 같은 보고(`worker_id` 키 없음) | 0 / 4 / 1 |
 | `tag reset-worker` | `--worker-id W`(필수) | `{"worker_id", "reset_count", "ids"}` | 0 / 4 / 1 |
@@ -193,11 +193,12 @@
 
 ### 분류 배치 보고 (`tag run`, `tag escalate`)
 
-- 키(이 순서): `model, processed, auto, review_needed, confidence{high, medium, low}, oos{foreign, fund, digital, private, ir_self}, review_reasons, transient_errors, deadline_errors, unhandled_errors, page_image, page_image_unsupported, publisher_suspect, dry_run, batch_size`, `--dry-run`이면 `rows`, `tag run`은 마지막에 `worker_id`.
+- 키(이 순서): `model, processed, auto, review_needed, confidence{high, medium, low}, oos{foreign, fund, digital, private, ir_self}, review_reasons, transient_errors, deadline_errors, unhandled_errors, storage_errors, page_image, page_image_unsupported, publisher_suspect, dry_run, batch_size`, `--dry-run`이면 `rows`, `tag run`은 마지막에 `worker_id`.
+  - `storage_errors`: 원격 PDF 보관소에 닿지 못해(접속·권한·보관소 오류, 받기가 시간 안에 끝나지 않음) 읽지 못하고 `pending`으로 되돌린 행 수(`--dry-run`·`--row-ids`는 되돌리지 않는다). `processed`에 들어간다.
   - `review_reasons`: 검토 사유 4가지(`first_page_unreadable`, `llm_refusal`, `type_indeterminate`, `krx_unmatched_in_scope`)별 건수. 덧붙는 메모는 세지 않는다.
   - `page_image`: 1쪽 그림으로 AI에게 물은 행 수. `page_image_unsupported`: 그림이 필요했지만 분류 모델이 그림을 받지 못한 행 수. `publisher_suspect`: 발행처 의심 표시가 붙은 행 수. 모두 정수다.
-  - `rows`(`--dry-run`만): 처리한 행마다 `{"id", "tagging_status", "tagging_confidence", "report_type", "publisher", "publisher_type", "tagging_notes"}`(썼다면 들어갔을 값), 오류 난 행은 `{"id", "error", "detail"}`(`error`는 `transient`·`deadline_exceeded`·`unhandled`). `--dry-run`이 아니면 `rows`가 없다.
-- 가져간 행이 없으면 빈 보고 `{"model", "processed": 0, "auto": 0, "review_needed": 0, "confidence", "oos", "review_reasons": {}, "transient_errors": 0, "deadline_errors": 0, "unhandled_errors": 0}`(`tag run`은 `worker_id`도). `page_image`·`page_image_unsupported`·`publisher_suspect`·`dry_run`·`batch_size`·`rows`가 없다.
+  - `rows`(`--dry-run`만): 처리한 행마다 `{"id", "tagging_status", "tagging_confidence", "report_type", "publisher", "publisher_type", "tagging_notes"}`(썼다면 들어갔을 값), 오류 난 행은 `{"id", "error", "detail"}`(`error`는 `transient`·`deadline_exceeded`·`unhandled`·`storage_unavailable`). `--dry-run`이 아니면 `rows`가 없다.
+- 가져간 행이 없으면 빈 보고 `{"model", "processed": 0, "auto": 0, "review_needed": 0, "confidence", "oos", "review_reasons": {}, "transient_errors": 0, "deadline_errors": 0, "unhandled_errors": 0}`(`tag run`은 `worker_id`도). `storage_errors`·`page_image`·`page_image_unsupported`·`publisher_suspect`·`dry_run`·`batch_size`·`rows`가 없다.
 - `tag escalate`는 대상이 없으면 한 줄 `{"escalated": 0, "since": "<받은 값>"}`이고, 있으면 위 보고에서 `worker_id`만 없다.
 
 ### `tag requeue` 보고

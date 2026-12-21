@@ -75,13 +75,14 @@ def _remote_env(monkeypatch, **overrides):
 
 @pytest.fixture
 def s3(monkeypatch, storage):
-    """The remote store on, answered by an in-memory client; ``s3.built`` counts clients made."""
+    """The remote store on, answered by an in-memory client; ``s3.built`` lists the purpose of
+    each client made."""
     fake = FakeS3(bucket=BUCKET)
     fake.built = []
     _remote_env(monkeypatch)
 
-    def build(remote):
-        fake.built.append(remote)
+    def build(remote, purpose):
+        fake.built.append(purpose)
         return fake
 
     monkeypatch.setattr(pdfstore, "_build_client", build)
@@ -142,7 +143,7 @@ def test_off_the_two_sentences_are_unchanged(storage):
 
 def test_off_nothing_is_uploaded_and_no_client_is_made(storage, monkeypatch):
     made = []
-    monkeypatch.setattr(pdfstore, "_build_client", lambda remote: made.append(remote))
+    monkeypatch.setattr(pdfstore, "_build_client", lambda remote, purpose: made.append(remote))
     path = _write(storage / "a.pdf", b"%PDF")
     pdfstore.upload_pdf("a.pdf", path)
     with pytest.raises(PDFNotFound):
@@ -282,7 +283,7 @@ def test_a_wrong_setting_stops_even_a_cached_file(monkeypatch, s3, storage):
 
 
 def test_without_boto3_the_store_is_not_ready(monkeypatch, s3):
-    def no_boto3(remote):
+    def no_boto3(remote, purpose):
         raise ImportError("No module named 'boto3'")
 
     monkeypatch.setattr(pdfstore, "_build_client", no_boto3)
@@ -710,7 +711,7 @@ def test_errors_carry_no_keys_and_no_endpoint(s3, storage, caplog):
 
 
 def test_a_client_that_cannot_be_made_names_no_secret(monkeypatch, s3):
-    def broken(remote):
+    def broken(remote, purpose):
         raise ValueError(f"Invalid endpoint: {remote.endpoint} for {remote.access_key_id}")
 
     monkeypatch.setattr(pdfstore, "_build_client", broken)
@@ -719,12 +720,14 @@ def test_a_client_that_cannot_be_made_names_no_secret(monkeypatch, s3):
     _assert_no_secrets(str(exc.value))
 
 
-def test_one_client_per_settings(s3, storage):
+def test_one_client_per_settings_and_purpose(s3, storage):
     s3.store("pdf/a.pdf", b"%PDF")
+    s3.store("pdf/b.pdf", b"%PDF")
     pdfstore.remote_listing()
     pdfstore.remote_listing()
     pdfstore.local_pdf("a.pdf")
-    assert len(s3.built) == 1
+    pdfstore.local_pdf("b.pdf")
+    assert s3.built == [pdfstore.BULK, pdfstore.CACHE]
 
 
 # ── the real client, answered without a network ──────────────────────────────
@@ -737,10 +740,10 @@ class _Raw(io.BytesIO):
             data = self.read()
 
 
-def _wire_client(answer):
+def _wire_client(answer, purpose=pdfstore.BULK):
     remote = RemoteSettings(endpoint=ENDPOINT, bucket=BUCKET, access_key_id=ACCESS_KEY,
                             secret_access_key=SECRET_KEY, region="auto", prefix="pdf/")
-    client = REAL_BUILD_CLIENT(remote)
+    client = REAL_BUILD_CLIENT(remote, purpose)
     sent = []
 
     def before_send(request, **kwargs):
@@ -771,7 +774,7 @@ def test_the_real_client_is_set_up_for_s3_compatible_stores():
 def test_the_real_put_sends_content_md5_and_no_other_checksum(monkeypatch, s3, storage):
     client, sent = _wire_client(lambda request: AWSResponse(
         request.url, 200, {"ETag": f'"{md5_hex(data)}"'}, _Raw(b"")))
-    monkeypatch.setattr(pdfstore, "_build_client", lambda remote: client)
+    monkeypatch.setattr(pdfstore, "_build_client", lambda remote, purpose: client)
     data = b"%PDF-1.7 wire"
     pdfstore.upload_pdf("1_a+b ［삼성］.pdf", _write(storage / "1_a+b ［삼성］.pdf", data))
 
@@ -803,7 +806,7 @@ def test_the_real_listing_decodes_the_keys_it_asked_to_be_encoded(monkeypatch, s
         return AWSResponse(request.url, 200, {}, _Raw(xml.encode("utf-8")))
 
     client, sent = _wire_client(answer)
-    monkeypatch.setattr(pdfstore, "_build_client", lambda remote: client)
+    monkeypatch.setattr(pdfstore, "_build_client", lambda remote, purpose: client)
     listing = pdfstore.remote_listing()
 
     assert set(listing) == set(TRICKY_NAMES)              # … and decodes them back
@@ -820,8 +823,86 @@ def test_the_real_get_asks_for_the_exact_key(monkeypatch, s3, storage):
                                               "ETag": f'"{md5_hex(data)}"'}, _Raw(data))
 
     client, sent = _wire_client(answer)
-    monkeypatch.setattr(pdfstore, "_build_client", lambda remote: client)
+    monkeypatch.setattr(pdfstore, "_build_client", lambda remote, purpose: client)
     path = pdfstore.local_pdf(NFD_NAME)
 
     assert path.read_bytes() == data
     assert sent[0].url == f"{ENDPOINT}/{BUCKET}/pdf/" + quote(NFD_NAME, safe="")
+
+
+# ── two clients: tight for the cache reads, generous for the pdfs commands ───
+
+def test_the_real_cache_client_gives_up_quickly():
+    client, _ = _wire_client(lambda request: None, purpose=pdfstore.CACHE)
+    config = client.meta.config
+    assert client.meta.endpoint_url == ENDPOINT
+    assert config.signature_version == "s3v4"
+    assert config.s3["addressing_style"] == "path"
+    assert config.request_checksum_calculation == "when_required"
+    assert config.response_checksum_validation == "when_required"
+    assert (config.connect_timeout, config.read_timeout) == (5, 10)
+    assert config.retries == {"total_max_attempts": 2, "mode": "standard"}
+
+
+def test_cache_reads_and_the_commands_use_their_own_client(s3, storage, tmp_path):
+    s3.store("pdf/a.pdf", b"%PDF a")
+    pdfstore.local_pdf("a.pdf")
+    assert s3.built == [pdfstore.CACHE]
+    pdfstore.remote_listing()
+    pdfstore.download_to("a.pdf", tmp_path / "sample.pdf")
+    pdfstore.put_file("b.pdf", _write(storage / "b.pdf", b"%PDF b"))
+    assert s3.built == [pdfstore.CACHE, pdfstore.BULK]
+
+
+def test_the_cache_bound_is_the_documented_arithmetic():
+    # get_object until its headers: 2 tries x (connect 5 + first byte 10) + one backoff <= 1 + 5
+    headers = 2 * (5 + 10) + (1 + 5)
+    # the body: the deadline (35) plus one piece that gets no byte for 10 s
+    body = 35 + 10
+    assert (pdfstore.CACHE_CONNECT_TIMEOUT_S, pdfstore.CACHE_READ_TIMEOUT_S,
+            pdfstore.CACHE_MAX_RETRIES, pdfstore.CACHE_DEADLINE_S) == (5, 10, 1, 35)
+    assert pdfstore.cache_download_bound_s() == max(headers, body) == 45
+
+
+class _Clock:
+    """A monotonic clock that moves ``step`` seconds at every reading."""
+
+    def __init__(self, step):
+        self.now, self.step = 0.0, step
+
+    def __call__(self):
+        self.now += self.step
+        return self.now
+
+
+def test_a_cache_download_past_its_deadline_fails_and_leaves_nothing(s3, storage, monkeypatch):
+    s3.store("pdf/slow.pdf", b"%PDF" + b"x" * (20 * pdfstore.PIECE_BYTES))
+    monkeypatch.setattr(pdfstore, "_clock", _Clock(step=10.0))     # each piece "takes" 10 s
+    with pytest.raises(StorageUnavailable) as exc:
+        pdfstore.local_pdf("slow.pdf")
+    assert pdfstore.TOO_SLOW.format(seconds=pdfstore.CACHE_DEADLINE_S) in str(exc.value)
+    assert not (storage / "slow.pdf").exists()
+    assert _leftovers(storage) == []
+
+
+def test_a_download_for_the_commands_has_no_deadline(s3, tmp_path, monkeypatch):
+    data = b"%PDF" + b"x" * (20 * pdfstore.PIECE_BYTES)
+    s3.store("pdf/big.pdf", data)
+    monkeypatch.setattr(pdfstore, "_clock", _Clock(step=10.0))
+    assert pdfstore.download_to("big.pdf", tmp_path / "big.pdf") == len(data)
+
+
+def test_the_body_is_read_in_small_pieces(s3, storage, monkeypatch):
+    s3.store("pdf/a.pdf", b"%PDF" * 10)
+    sizes = []
+    from research_desk.core.tests import fake_s3
+    real_iter = fake_s3.FakeBody.iter_chunks
+
+    def iter_chunks(self, chunk_size=1024):
+        sizes.append(chunk_size)
+        return real_iter(self, chunk_size)
+
+    monkeypatch.setattr(fake_s3.FakeBody, "iter_chunks", iter_chunks)
+    pdfstore.local_pdf("a.pdf")
+    # small pieces: the deadline is checked between pieces, so one piece is the most it overruns
+    assert sizes == [pdfstore.PIECE_BYTES] and pdfstore.PIECE_BYTES == 64 * 1024

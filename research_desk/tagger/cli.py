@@ -4,7 +4,10 @@
 ``func(args) -> exit code``: 0 = done, 4 = not ready (a start-up check failed;
 the message is on stderr and no DB function was called, so no row was claimed).
 Any other error propagates as an exception (exit code 1), except in requeue,
-which prints one line on stderr (stdout empty) and returns 1.
+which prints one line on stderr (stdout empty) and returns 1. A normal ``run``
+(no --dry-run, no --row-ids) whose every claimed row failed because the remote
+PDF store could not be reached prints its report, then ``STORE_UNREACHABLE``
+on stderr, and returns 1 (the rows are back to pending).
 
 Start-up checks, all before the DB pool opens (spec §5, §7, §8):
 - run / escalate: the key of the model actually used (``--model``, else
@@ -48,6 +51,12 @@ STOCK_LIST_VERSION_MISMATCH = (
     "종목표 파일 내용이 버전 정보와 다릅니다. 종목표를 바꿨다면 "
     "python -m research_desk stocks set-version --as-of <자료 기준일, YYYY-MM-DD>를 "
     "실행한 뒤 다시 시작하세요."
+)
+# stderr for exit code 1 after a run whose every claimed row failed on the remote PDF store
+# (the report is printed first): a state that clears once the store answers again.
+STORE_UNREACHABLE = (
+    "PDF 보관소에 닿지 못해 가져간 행을 하나도 분류하지 못했습니다(모두 분류 대기로 "
+    "되돌렸습니다). 보관소 접속(네트워크·권한)을 확인한 뒤 다시 실행하세요."
 )
 
 
@@ -189,13 +198,24 @@ def _run(args) -> int:
     # Auto-generated unless --worker-id provided. Wrappers pass an explicit id
     # so they can scope reset-worker to exactly the failed run if it crashes.
     worker_id = args.worker_id or _make_worker_id()
-    asyncio.run(_cmd_run(tagging, batch_size=batch_size, dry_run=args.dry_run,
-                         row_ids=row_ids, worker_id=worker_id))
+    report = asyncio.run(_cmd_run(tagging, batch_size=batch_size, dry_run=args.dry_run,
+                                  row_ids=row_ids, worker_id=worker_id))
+    if not args.dry_run and not row_ids and _store_stopped_the_batch(report):
+        print(STORE_UNREACHABLE, file=sys.stderr)
+        return 1
     return 0
 
 
+def _store_stopped_the_batch(report: dict) -> bool:
+    """Rows were claimed and every one of them failed because the remote PDF store could not be
+    reached. Exit 0 here would let ``scripts/run-batches.ps1`` claim the same rows again and again
+    as a success; 1 makes it reset, retry and then stop."""
+    processed = report.get("processed", 0)
+    return processed > 0 and report.get("storage_errors", 0) == processed
+
+
 async def _cmd_run(tagging: _Tagging, *, batch_size: int, dry_run: bool,
-                   row_ids: list[int], worker_id: str) -> None:
+                   row_ids: list[int], worker_id: str) -> dict:
     sb = await _open_db()
     client = _make_llm_client()
     try:
@@ -213,6 +233,7 @@ async def _cmd_run(tagging: _Tagging, *, batch_size: int, dry_run: bool,
         )
         report["worker_id"] = worker_id
         _print_json(report)
+        return report
     finally:
         await sb.close()
         await client.close()

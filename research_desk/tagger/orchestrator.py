@@ -14,6 +14,7 @@ import asyncio
 from collections import Counter
 from typing import Any
 
+from research_desk.core.pdfstore import StorageUnavailable
 from research_desk.domain.stocks import StockList
 from research_desk.tagger.graph import build_graph
 from research_desk.tagger.nodes.llm_extract import LLMTransientError
@@ -84,6 +85,12 @@ async def run_batch(
             except LLMTransientError as e:
                 await _revert(row["id"])
                 return {"id": row["id"], "error": "transient", "detail": str(e)}
+            except StorageUnavailable as e:
+                # The remote PDF store could not be reached: nothing is wrong with the row. Counted
+                # on its own so `tag run` can end 1 when the store stopped the whole batch.
+                # The text names the operation and error code only (no key, no endpoint).
+                await _revert(row["id"])
+                return {"id": row["id"], "error": "storage_unavailable", "detail": str(e)}
             except asyncio.TimeoutError:
                 await _revert(row["id"])
                 return {"id": row["id"], "error": "deadline_exceeded"}
@@ -121,6 +128,7 @@ def _aggregate(results: list[dict], *, model: str, batch_size: int, dry_run: boo
     transient = sum(1 for r in results if r.get("error") == "transient")
     deadline = sum(1 for r in results if r.get("error") == "deadline_exceeded")
     unhandled = sum(1 for r in results if r.get("error") == "unhandled")
+    storage = sum(1 for r in results if r.get("error") == "storage_unavailable")
 
     conf_counter = Counter(r.get("tagging_confidence") for r in results if "tagging_confidence" in r)
     oos_counter = Counter(r.get("oos_reason") for r in results if r.get("is_oos"))
@@ -157,6 +165,8 @@ def _aggregate(results: list[dict], *, model: str, batch_size: int, dry_run: boo
         "transient_errors": transient,
         "deadline_errors": deadline,
         "unhandled_errors": unhandled,
+        # Rows whose PDF the remote store could not give (back to pending, like the three above).
+        "storage_errors": storage,
         # Rows read from the page picture, rows whose picture the model could not take,
         # rows with a suspect publisher (none of them is a review reason).
         "page_image": sum(1 for r in results if r.get("page_image")),
