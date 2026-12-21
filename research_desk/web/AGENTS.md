@@ -16,7 +16,7 @@
 - 업무 처리를 하지 않는다. DB·표·AI·PDF를 다루지 않는다(`R11 표 주인`, `R9 외부 도구`). 기능 사이를 잇지도 않는다. 검토 뒤 커버리지 캐시 비우기 같은 연결은 그 기능이 상대 창구를 부른다.
 - 기능은 공개 창구(`from research_desk.features import companies`)로만 import한다. 하위 모듈(`research_desk.features.companies.service` 등)이나 `collector`·`tagger`를 import하면 `R7 web` 위반이다. `cli`·`__main__`도 import하지 않는다(`R8 입구`).
 - 기능 준비(설정 읽기·연결·종목표 읽기)는 각 기능이 처음 쓰일 때 한다. 앱을 만들 때 하지 않는다.
-- 화면 코드는 `frontend/`에 있다. web은 빌드 결과 `frontend/dist`만 내준다. 빌드는 `scripts/start-workspace.ps1`이 하거나 `cd frontend && npm run build`로 한다.
+- 화면 코드는 `frontend/`에 있다. web은 빌드 결과 `frontend/dist`만 내준다. 빌드는 `scripts/start-workspace.ps1`이 하거나 `cd frontend && npm run build`로 한다. `start-workspace.ps1`은 빌드 뒤 `python -m research_desk web`을 돌리고 그 종료 코드(0·1·4)로 끝난다 — 시작 거절(4)을 감싼 쪽이 볼 수 있게. `[CmdletBinding()]`이라 모르는 인자는 아무것도 실행하지 않고 실패한다(없으면 `-Python <가짜>`가 `$args`로 빠지고 진짜 `.venv` 서버가 뜬다). `$ErrorActionPreference`는 `run-prices.ps1`처럼 `Continue`다 — `Stop`이면 PowerShell 5.1이 네이티브 명령의 stderr 줄을 오류로 바꿔 종료 코드를 읽기 전에 끝낼 수 있다.
 - `.env`는 `core.settings.load_env()`로만 읽는다(`dotenv` import 금지).
 
 ## 늘 지켜야 할 것
@@ -76,7 +76,7 @@
 
 - 실행: 저장소 루트에서 `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider research_desk/web`.
 - `tests/conftest.py`의 `clean_env`(autouse)가 기능이 읽을 수 있는 변수를 모두 지우고, 현재 폴더와 홈 폴더(`USERPROFILE`·`HOME`)를 임시 폴더로 바꾸고, `core.db.supabase_client`를 거부하게 하고, 기능의 프로세스 전역 상태(`FEATURE_SERVICES`의 `_service`, analysis의 `_supabase_client`·`_analyzing`)를 새로 시작한다. 프로세스 전역 상태를 가진 기능을 더하면 `FEATURE_SERVICES`에 그 모듈을 더한다.
-- 앱은 늘 `create_app(dist=<임시 폴더>)`로 만든다(`dist` fixture: `index.html`과 `assets/app.js`). 기본 폴더를 쓰는 경로는 `monkeypatch.setattr(app_module, 'DEFAULT_DIST', …)`로 돌린다. 실제 `frontend/dist`가 있든 없든 결과가 같아야 한다. `web` 명령 테스트는 `uvicorn.run`을 바꿔 끼워 서버를 띄우지 않는다.
+- 앱은 늘 `create_app(dist=<임시 폴더>)`로 만든다(`dist` fixture: `index.html`과 `assets/app.js`). 기본 폴더를 쓰는 경로는 `monkeypatch.setattr(app_module, 'DEFAULT_DIST', …)`로 돌린다. 실제 `frontend/dist`가 있든 없든 결과가 같아야 한다. `web` 명령 테스트는 `uvicorn.run`을 바꿔 끼워 서버를 띄우지 않는다. `test_start_workspace_script.py`는 `-SkipBuild -Python <가짜 .cmd>`로 스크립트를 돌린다(npm도 진짜 파이썬도 돌지 않는다). PowerShell을 띄우기 전에 스크립트가 `-Python`과 `[CmdletBinding()]`을 갖췄는지 보고 아니면 실행 없이 실패한다 — 그렇지 않은 스크립트는 진짜 서버를 띄우고, 그 서버가 파이프를 붙잡아 테스트가 끝나지 않는다(실제로 겪었다). 실행 환경도 `WEB_HOST=0.0.0.0`·빈 `WEB_AUTH_USERS`라 진짜 `web`에 닿아도 4로 바로 거절한다.
 - 기능의 답이 필요하면 `app.dependency_overrides[<기능의 service 모듈>.get_service]`에 `fakes.py`의 가짜를 끼운다. compare는 의존 함수 없이 `reports.get_report` 창구를 거치므로 `reports_service._service`를 바꾼다. 테스트는 구조 검사에서 빠지므로 기능 하위 모듈을 import해도 된다.
 - 예기치 못한 예외의 503을 보려면 `TestClient(app, raise_server_exceptions=False)`로 만든다. 기본값이면 예외가 테스트 안으로 다시 올라온다.
 - 주소 표는 `fakes.py`의 `SPEC_ROUTES`와 `test_app.py`의 순서 목록으로 고정돼 있다. HEAD는 Starlette가 `/openapi.json` 옆에 붙이는 것 하나뿐이다. 새 기능의 주소는 거기에 더하고 기존 항목은 바꾸지 않는다. 새 요청 본문 모델은 `/openapi.json` 스키마 이름 목록에 더한다(`PeerSearchBody`처럼). `feature_router`는 `web_router`만 있는 창구, `router`만 있는 창구, 둘 다 있는 창구(`web_router`가 이긴다), 실제 기능 창구들로 시험한다.

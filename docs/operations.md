@@ -43,7 +43,7 @@
 
 ## 웹앱 (Research Desk)
 
-- 빌드와 실행을 한 번에: `powershell -File scripts\start-workspace.ps1`. `frontend/node_modules`가 없으면 `npm ci`, 그다음 `npm run build`, 마지막으로 `python -m research_desk web`. 빌드를 건너뛰려면 `-SkipBuild`.
+- 빌드와 실행을 한 번에: `powershell -File scripts\start-workspace.ps1`. `frontend/node_modules`가 없으면 `npm ci`, 그다음 `npm run build`, 마지막으로 `python -m research_desk web`. 빌드를 건너뛰려면 `-SkipBuild`. 스크립트는 `web` 명령의 종료 코드로 끝난다 — 설정 때문에 서버가 시작을 거절하면(종료 코드 4, 이유는 stderr 한 줄) 작업 스케줄러나 감싼 스크립트도 실패로 본다(예전에는 거절해도 0으로 끝났다).
 - 이미 빌드했으면 `python -m research_desk web`만. 커버리지·검토 화면으로 바로 열려면 `--view market` / `--view review`. 첫 줄에 찍히는 주소(기본 `http://127.0.0.1:8520/…`)가 실제로 열린 주소다 — `WEB_HOST`·`WEB_PORT`를 바꾸면 그 값이 나온다.
 - 기본은 이 PC 안에서만, 로그인 없이 열린다. 다른 기기에서 쓰게 하려면 `docs/security.md`의 "다른 기기에서 접속" 순서를 따른다: 사용자마다 `python -m research_desk web --hash-password <이름>`으로 만든 줄을 `WEB_AUTH_USERS`에 넣고, HTTPS 터널·프록시의 도메인을 `WEB_ALLOWED_HOSTS`·`WEB_ALLOWED_ORIGINS`에 넣은 뒤 다시 켠다. 로그인 없이 바깥에 열리는 설정이면 서버가 켜지지 않고 `웹 서버를 켜지 않았습니다. 이유: …`와 종료 코드 4로 끝난다(설정 항목이 하나라도 틀려도 같다).
 - 로그인이 켜져 있으면 브라우저가 처음에 이름·비밀번호 창을 띄운다. 웹 서버 창(stderr)에 쓰기 요청과 로그인 실패가 시각과 함께 한 줄씩 나온다. 오래 남기려면 stderr를 파일로 보낸다.
