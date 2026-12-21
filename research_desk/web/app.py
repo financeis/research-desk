@@ -28,10 +28,14 @@ Login (``users``, the parsed ``WEB_AUTH_USERS``; none by default): ``BasicLogin`
 every request but ``GET /api/health`` (the screen files too, and any other method on
 ``/api/health``), added last so it runs first. It is the one door: only the lifespan and ``GET
 /api/health`` pass it untouched, and a websocket is closed with 1008 before it is accepted (there
-is no websocket address, and none may open without the login). First, a
-request the browser marks ``Sec-Fetch-Site: cross-site`` is 403 ``허용되지 않은 요청입니다.``
-unless it is a top-level move to a page (GET with ``Sec-Fetch-Mode: navigate`` and
-``Sec-Fetch-Dest: document`` or none): another site's image tag, frame or script would otherwise
+is no websocket address, and none may open without the login). Every answer under the login —
+the open health check's, the login's own 401 / 403 / 503 and an unexpected error's 503 too —
+carries ``X-Frame-Options: SAMEORIGIN`` and ``Content-Security-Policy: frame-ancestors 'self'``
+(``FRAME_HEADERS``): no other site may show a page of the app in a frame; the screen's own PDF
+frame is the same origin. First, a request the browser marks ``Sec-Fetch-Site: cross-site`` or
+``same-site`` (a sibling subdomain, another port of the same host) is 403 ``허용되지 않은
+요청입니다.`` unless it is a top-level move to a page (GET with ``Sec-Fetch-Mode: navigate`` and
+``Sec-Fetch-Dest: document`` or none): another page's image tag, frame or script would otherwise
 ride on the saved login (to pull PDFs one by one, say). Without a
 known name and its password: 401 ``{"detail": "인증이 필요합니다."}`` with ``WWW-Authenticate:
 Basic realm="Research Desk", charset="UTF-8"``. A password is checked with scrypt
@@ -127,6 +131,9 @@ LOGIN_WAITING = 16       # checks that may wait for one of them; any more: 503 B
 LOGIN_THREAD_NAME = 'research-desk-login'
 LOGIN_CACHE_SIZE = 64
 FAILED_LOGIN_DELAY_S = 1.0
+# Under the login no other site may show a page of this app in a frame (a click-through over a
+# write button); the screen's own PDF frame is the same origin, which both allow.
+FRAME_HEADERS = ((b'x-frame-options', b'SAMEORIGIN'), (b'content-security-policy', b"frame-ancestors 'self'"))
 
 # web -> research_desk -> repository
 DEFAULT_DIST = Path(__file__).resolve().parents[2] / 'frontend' / 'dist'
@@ -230,19 +237,33 @@ def _printable(text: str) -> str:
     return ''.join(char if char.isprintable() else '?' for char in text)
 
 
-def _cross_site(method: str, headers: Headers) -> bool:
-    """A request the browser marks as sent by another site (``Sec-Fetch-Site: cross-site``) that
-    is not a top-level move to a page (a GET with ``Sec-Fetch-Mode: navigate`` whose
+def _from_another_page(method: str, headers: Headers) -> bool:
+    """A request the browser marks as sent by a page of another origin (``Sec-Fetch-Site:
+    cross-site``, or ``same-site`` — a sibling subdomain, another port of the same host) that is
+    not a top-level move to a page (a GET with ``Sec-Fetch-Mode: navigate`` whose
     ``Sec-Fetch-Dest`` is ``document`` or absent): an image, a script, a fetch, a frame or a form
-    of another site's page, which the browser would send with the saved login."""
+    of that page, which the browser would send with the saved login."""
     def value(name: str) -> str:
         return headers.get(name, '').strip().lower()
 
-    if value('sec-fetch-site') != 'cross-site':
+    if value('sec-fetch-site') not in ('cross-site', 'same-site'):
         return False
     top_level = method == 'GET' and value('sec-fetch-mode') == 'navigate' \
         and value('sec-fetch-dest') in ('document', '')
     return not top_level
+
+
+def _framed(send: Send) -> Send:
+    """``send`` that puts ``FRAME_HEADERS`` on the answer (once: any the app set are replaced)."""
+    names = {name for name, _ in FRAME_HEADERS}
+
+    async def framed_send(message) -> None:
+        if message['type'] == 'http.response.start':
+            kept = [(name, value) for name, value in message.get('headers', []) if name.lower() not in names]
+            message = {**message, 'headers': kept + list(FRAME_HEADERS)}
+        await send(message)
+
+    return framed_send
 
 
 async def _pause_after_failure(seconds: float) -> None:
@@ -290,11 +311,12 @@ class BasicLogin:
             if scope['type'] == 'websocket':
                 await WebSocketClose(code=1008)(scope, receive, send)
             return
+        send = _framed(send)   # every answer under the login, the open health check's too
         if scope['method'] == 'GET' and scope['path'] == OPEN_PATH:
             await self.app(scope, receive, send)
             return
         headers = Headers(scope=scope)
-        if _cross_site(scope['method'], headers):
+        if _from_another_page(scope['method'], headers):
             await JSONResponse({'detail': FORBIDDEN}, status_code=403)(scope, receive, send)
             return
         try:
@@ -392,6 +414,15 @@ async def unexpected_error(request: Request, exc: Exception) -> JSONResponse:
     return JSONResponse({'detail': UNEXPECTED}, status_code=503)
 
 
+async def framed_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
+    """``unexpected_error`` under the login: Starlette sends this answer outside every middleware
+    (``ServerErrorMiddleware``), so the login's ``_framed`` never sees it."""
+    response = await unexpected_error(request, exc)
+    for name, value in FRAME_HEADERS:
+        response.headers[name.decode('latin-1')] = value.decode('latin-1')
+    return response
+
+
 def health():
     return {'status': 'ok'}
 
@@ -425,7 +456,7 @@ def create_app(dist: Optional[PathLike] = None, *,
     if users:
         app.add_middleware(BasicLogin, users=users)   # added last: runs first
     app.exception_handler(NotReady)(not_ready)
-    app.exception_handler(Exception)(unexpected_error)
+    app.exception_handler(Exception)(framed_unexpected_error if users else unexpected_error)
     app.get('/api/health')(health)
     for feature in FEATURES:
         app.include_router(feature_router(feature))

@@ -21,11 +21,16 @@
   without a check; a remembered login still passes; the threads stop when the app stops.
 - The login runs before the origin and host checks: without credentials anything is 401, with
   them the old 403 / 400 answers come back.
-- A request the browser marks ``Sec-Fetch-Site: cross-site`` is 403 before the login (even with a
-  right password, and without any check) unless it is a top-level move to a page (GET, mode
-  ``navigate``, destination ``document`` or none) — an image, a frame, a fetch, a form of another
-  site's page is refused; same-origin, same-site, ``none`` and no header are left to the login;
-  ``/api/health`` stays open; without login nothing of this applies.
+- A request the browser marks ``Sec-Fetch-Site: cross-site`` or ``same-site`` (a sibling
+  subdomain, another port of the same host) is 403 before the login (even with a right password,
+  and without any check) unless it is a top-level move to a page (GET, mode ``navigate``,
+  destination ``document`` or none) — an image, a frame, a fetch, a form of another page is
+  refused; same-origin, ``none`` and no header are left to the login; ``/api/health`` stays
+  open; without login nothing of this applies.
+- Under the login every answer — the open health check, 401, 403, 400, 404, 503 — forbids
+  another site's frame (``X-Frame-Options: SAMEORIGIN``, ``Content-Security-Policy:
+  frame-ancestors 'self'``, once each); the screen's own PDF frame is same-origin. Without login
+  no answer carries them.
 - A logged-in request other than GET / HEAD / OPTIONS leaves one audit line with the name, the
   method and the path; a wrong password leaves one with the name; neither holds the password or
   the header.
@@ -648,7 +653,7 @@ def test_a_cross_site_move_to_a_page_still_logs_in(login_app):
     assert older_browser.status_code == 200
 
 
-@pytest.mark.parametrize('site', ['same-origin', 'same-site', 'none', None])
+@pytest.mark.parametrize('site', ['same-origin', 'none', None])   # same-site taken out on purpose
 def test_other_requests_are_left_to_the_login(login_app, site):
     headers = {'Sec-Fetch-Mode': 'no-cors', 'Sec-Fetch-Dest': 'image'}
     if site:
@@ -657,6 +662,40 @@ def test_other_requests_are_left_to_the_login(login_app, site):
         assert client.get('/assets/app.js', headers=headers).status_code == 401
         assert client.get('/assets/app.js', headers=headers | basic('kim', PASSWORD)).content == APP_JS
         assert client.post(UNDO, headers=headers | basic('kim', PASSWORD)).json() == UNDO_UNKNOWN
+
+
+SAME_SITE_REQUESTS = [
+    ('GET', '/api/review/1/pages/1', {'Sec-Fetch-Mode': 'no-cors', 'Sec-Fetch-Dest': 'image'}),
+    ('GET', '/api/reports/1/pdf', {'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'iframe'}),
+    ('GET', '/api/workspace', {'Sec-Fetch-Mode': 'cors'}),
+    ('GET', '/assets/app.js', {'Sec-Fetch-Mode': 'no-cors', 'Sec-Fetch-Dest': 'script'}),
+    ('GET', '/', {}),
+    ('POST', UNDO, {'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document'}),   # a form
+    ('PUT', '/api/favorites/016360', {'Sec-Fetch-Mode': 'cors'}),
+    ('HEAD', '/', {'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document'}),
+]
+
+
+@pytest.mark.parametrize('method,address,headers', SAME_SITE_REQUESTS,
+                         ids=['image', 'frame', 'fetch', 'script', 'no mode', 'form', 'put', 'head'])
+def test_a_same_site_request_that_is_not_a_move_to_a_page_is_403_too(login_app, checks, method, address,
+                                                                    headers):
+    """A sibling subdomain or another port of the same host is ``same-site``, not ``same-origin``:
+    its page may not use the saved login either."""
+    with TestClient(login_app) as client:
+        response = client.request(method, address,
+                                  headers=headers | {'Sec-Fetch-Site': 'Same-Site'} | basic('kim', PASSWORD))
+    assert response.status_code == 403
+    if method != 'HEAD':
+        assert response.json() == FORBIDDEN
+    assert checks == []
+
+
+def test_a_same_site_move_to_a_page_still_logs_in(login_app):
+    move = {'Sec-Fetch-Site': 'same-site', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document'}
+    with TestClient(login_app) as client:
+        assert client.get('/', headers=move).status_code == 401
+        assert client.get('/', headers=move | basic('kim', PASSWORD)).content == INDEX_HTML
 
 
 def test_health_is_open_to_another_site_too(login_app):
@@ -708,3 +747,71 @@ def test_a_wrong_password_leaves_one_line_without_the_password(login_app, caplog
     assert lines == ['웹 로그인 실패: kim (testclient)', '웹 로그인 실패: ? (testclient)']
     assert all('wrong password' not in line for line in lines)
     assert not [line for line in lines if line.startswith('웹 쓰기 요청')]   # refused: not a write
+
+
+# ── no other site's frame ────────────────────────────────────────────────────
+
+FRAME_HEADERS = {'x-frame-options': 'SAMEORIGIN', 'content-security-policy': "frame-ancestors 'self'"}
+
+
+def frame_headers(response) -> dict:
+    return {name: response.headers.get_list(name) for name in FRAME_HEADERS}
+
+
+def test_under_login_every_answer_forbids_another_sites_frame(login_app, checks):
+    async def broken():
+        raise RuntimeError('boom')
+
+    login_app.get('/api/broken')(broken)
+    login = basic('kim', PASSWORD)
+    with TestClient(login_app, raise_server_exceptions=False) as client:
+        answers = {
+            'health': client.get('/api/health'),
+            'no login': client.get('/'),
+            'wrong password': client.get('/', headers=basic('kim', 'wrong password!!')),
+            'page': client.get('/', headers=login),
+            'head': client.head('/', headers=login),
+            'asset': client.get('/assets/app.js', headers=login),
+            'redirect': client.get('/assets', headers=login, follow_redirects=False),
+            'not found': client.get('/api/nothing', headers=login),
+            'pdf not ready': client.get('/api/reports/1/pdf', headers=login),
+            'write': client.post(UNDO, headers=login),
+            'other origin': client.post(UNDO, headers=login | {'Origin': 'https://evil.com'}),
+            'other site': client.get('/', headers=login | IMAGE),
+            'bad host': client.get('/', headers=login | {'host': 'evil.com'}),
+            'error': client.get('/api/broken', headers=login),
+        }
+    statuses = {name: response.status_code for name, response in answers.items()}
+    assert statuses == {'health': 200, 'no login': 401, 'wrong password': 401, 'page': 200, 'head': 405,
+                        'asset': 200, 'redirect': 307, 'not found': 404, 'pdf not ready': 503, 'write': 409,
+                        'other origin': 403, 'other site': 403, 'bad host': 400, 'error': 503}
+    assert answers['error'].json() == {'detail': app_module.UNEXPECTED}
+    for name, response in answers.items():
+        assert frame_headers(response) == {key: [value] for key, value in FRAME_HEADERS.items()}, name
+
+
+async def test_the_busy_answer_forbids_another_sites_frame_too(login_app, monkeypatch):
+    async def busy(self, password, stored):
+        raise app_module._Busy()
+
+    monkeypatch.setattr(BasicLogin, '_verify', busy)
+    async with serving(login_app) as client:
+        response = await client.get('/', headers=basic('kim', PASSWORD))
+    assert (response.status_code, response.json()) == (503, {'detail': app_module.BUSY})
+    assert frame_headers(response) == {key: [value] for key, value in FRAME_HEADERS.items()}
+
+
+def test_the_screens_own_pdf_frame_is_same_origin(login_app):
+    """The compare view puts ``/api/reports/<id>/pdf`` in an ``<iframe>`` of the same page: the
+    browser marks it ``same-origin``, and ``SAMEORIGIN`` / ``'self'`` let it show."""
+    frame = {'Sec-Fetch-Site': 'same-origin', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'iframe'}
+    with TestClient(login_app) as client:
+        response = client.get('/assets/app.js', headers=frame | basic('kim', PASSWORD))
+    assert response.content == APP_JS
+
+
+def test_without_login_no_answer_carries_the_frame_headers(app):
+    with TestClient(app) as client:
+        for response in (client.get('/api/health'), client.get('/'), client.get('/assets/app.js'),
+                         client.post(UNDO), client.get('/', headers={'host': 'evil.com'})):
+            assert frame_headers(response) == {name: [] for name in FRAME_HEADERS}
