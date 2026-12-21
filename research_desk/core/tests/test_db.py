@@ -5,6 +5,7 @@ import asyncio
 from collections.abc import Mapping
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 
 from research_desk.core import db
@@ -258,3 +259,132 @@ async def test_fetch_and_execute_still_take_their_own_connection():
 
     assert (pool.acquired, pool.released) == (2, 2)
     assert ("begin",) not in conn.calls
+
+
+# ── reachability checks for doctor (no table, no row) ───────────────────────
+
+SERVICE_KEY = "service-key-do-not-print-0001"
+DB_PASSWORD = "db-password-do-not-print-0002"
+DB_URL = f"postgresql://postgres.ref:{DB_PASSWORD}@db.example.invalid:6543/postgres"
+
+
+def test_rest_status_gets_the_rest_root_with_the_service_key():
+    seen = []
+
+    def answer(request):
+        seen.append(request)
+        return httpx.Response(200, text="{}")
+
+    status = db.rest_status("https://x.supabase.co/", SERVICE_KEY, transport=httpx.MockTransport(answer))
+    assert status == 200
+    (request,) = seen
+    assert request.method == "GET"
+    assert str(request.url) == "https://x.supabase.co/rest/v1/"
+    assert request.headers["apikey"] == SERVICE_KEY
+    assert request.headers["authorization"] == f"Bearer {SERVICE_KEY}"
+
+
+@pytest.mark.parametrize("code", [401, 403, 404, 503])
+def test_rest_status_returns_any_answer_as_it_is(code):
+    transport = httpx.MockTransport(lambda request: httpx.Response(code))
+    assert db.rest_status("https://x.supabase.co", SERVICE_KEY, transport=transport) == code
+
+
+def test_rest_status_follows_no_redirect():
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(302, headers={"Location": "https://elsewhere.example/"}))
+    assert db.rest_status("https://x.supabase.co", SERVICE_KEY, transport=transport) == 302
+
+
+def test_rest_status_without_an_answer_names_only_the_error_class():
+    def answer(request):
+        raise httpx.ConnectTimeout(f"no answer from {request.url} for {SERVICE_KEY}")
+
+    with pytest.raises(db.DBUnreachable) as exc:
+        db.rest_status("https://ref.supabase.co", SERVICE_KEY, transport=httpx.MockTransport(answer))
+    assert str(exc.value) == "ConnectTimeout"
+    assert exc.value.__cause__ is None and exc.value.__suppress_context__
+
+
+def test_rest_status_has_a_time_limit(monkeypatch):
+    made = []
+    real_client = httpx.Client
+
+    def client(**kwargs):
+        made.append(kwargs)
+        return real_client(**kwargs)
+
+    monkeypatch.setattr(db.httpx, "Client", client)
+    transport = httpx.MockTransport(lambda request: httpx.Response(200))
+    db.rest_status("https://x.supabase.co", SERVICE_KEY, transport=transport)
+    db.rest_status("https://x.supabase.co", SERVICE_KEY, timeout=2, transport=transport)
+    assert [kwargs["timeout"] for kwargs in made] == [db.REST_CHECK_TIMEOUT_S, 2]
+    assert db.REST_CHECK_TIMEOUT_S == 5.0
+
+
+class CatalogConn:
+    def __init__(self, answers, fail=None):
+        self.answers = list(answers)
+        self.fail = fail
+        self.queries = []
+        self.closed = False
+
+    async def fetch(self, sql, *args):
+        self.queries.append((sql, args))
+        if self.fail is not None:
+            raise self.fail
+        return self.answers.pop(0)
+
+    async def close(self):
+        self.closed = True
+
+    def terminate(self):
+        self.closed = True
+
+
+async def test_public_names_reads_the_catalog_over_one_connection_and_closes_it(monkeypatch):
+    conn = CatalogConn([[("reports",), ("failed_attempts",)], [("rank_investor_flows",)]])
+    connect = AsyncMock(return_value=conn)
+    monkeypatch.setattr(db.asyncpg, "connect", connect)
+
+    tables, functions = await db.public_names(DB_URL)
+
+    assert tables == {"reports", "failed_attempts"}
+    assert functions == {"rank_investor_flows"}
+    connect.assert_awaited_once_with(DB_URL, timeout=db.CATALOG_TIMEOUT_S,
+                                     command_timeout=db.CATALOG_TIMEOUT_S, statement_cache_size=0)
+    assert [sql for sql, _ in conn.queries] == [db._PUBLIC_TABLES, db._PUBLIC_FUNCTIONS]
+    for sql, args in conn.queries:   # the catalog only: no app table is named
+        assert "pg_catalog." in sql and args == ()
+        assert "reports" not in sql
+    assert conn.closed
+
+
+@pytest.mark.parametrize("failure", [ConnectionRefusedError(f"refused {DB_URL}"),
+                                     OSError(f"cannot reach {DB_URL}")])
+async def test_public_names_without_a_connection_names_only_the_error_class(monkeypatch, failure):
+    monkeypatch.setattr(db.asyncpg, "connect", AsyncMock(side_effect=failure))
+    with pytest.raises(db.DBUnreachable) as exc:
+        await db.public_names(DB_URL)
+    assert str(exc.value) == type(failure).__name__
+    assert DB_PASSWORD not in str(exc.value)
+    assert exc.value.__cause__ is None and exc.value.__suppress_context__
+
+
+async def test_public_names_gives_up_after_its_time_limit(monkeypatch):
+    async def never(*args, **kwargs):
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(db.asyncpg, "connect", never)
+    with pytest.raises(db.DBUnreachable) as exc:
+        await asyncio.wait_for(db.public_names(DB_URL, timeout=0.05), 5)
+    assert str(exc.value) == "TimeoutError"
+
+
+async def test_public_names_closes_the_connection_when_a_query_fails(monkeypatch):
+    conn = CatalogConn([], fail=RuntimeError(f"query failed on {DB_URL}"))
+    monkeypatch.setattr(db.asyncpg, "connect", AsyncMock(return_value=conn))
+    with pytest.raises(db.DBUnreachable) as exc:
+        await db.public_names(DB_URL)
+    assert str(exc.value) == "RuntimeError"
+    assert conn.closed

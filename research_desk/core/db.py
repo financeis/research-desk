@@ -5,21 +5,83 @@ as plain dicts. Each fetch/execute borrows its own pooled connection; to run
 several statements in one transaction (lock rows, check them, update, count,
 roll back on a mismatch), ``SupabaseSQL.transaction()`` borrows one connection
 for the whole block. The SQL itself lives with the area that owns the table.
+
+Two reachability checks (for ``doctor``) name no table and read no row:
+``rest_status`` (one GET of the REST root) and ``public_names`` (the table and
+function names of the ``public`` schema, from the catalog). Both have a time
+limit; their failure is ``DBUnreachable``, whose text is the error's class name
+only — never the address, the key or the password.
 """
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Iterable, Optional
 
 import asyncpg
+import httpx
 from supabase import Client, create_client
 
 from research_desk.core import settings
+
+REST_CHECK_TIMEOUT_S = 5.0
+CATALOG_TIMEOUT_S = 5.0
+
+# The catalog of the public schema: names only (pg_tables / pg_proc list every
+# table and function whatever the user's rights on them).
+_PUBLIC_TABLES = "select tablename from pg_catalog.pg_tables where schemaname = 'public'"
+_PUBLIC_FUNCTIONS = ("select p.proname from pg_catalog.pg_proc p "
+                     "join pg_catalog.pg_namespace n on n.oid = p.pronamespace "
+                     "where n.nspname = 'public'")
+
+
+class DBUnreachable(Exception):
+    """A reachability check got no usable answer. ``str()`` is the error's class name only."""
 
 
 def supabase_client(url: str, service_key: str) -> Client:
     """Supabase REST client authenticated with the service key."""
     return create_client(url, service_key)
+
+
+def rest_status(url: str, service_key: str, *, timeout: float = REST_CHECK_TIMEOUT_S,
+                transport: Optional[httpx.BaseTransport] = None) -> int:
+    """The HTTP status of one GET of the REST root ``<url>/rest/v1/`` with the headers supabase-py
+    sends (``apikey`` and ``Authorization: Bearer``). That root answers only a service (secret)
+    key: 200 means the address and the key work; 401/403 mean the key is refused. Names no table
+    and reads no body. ``DBUnreachable`` when there is no answer within ``timeout`` seconds or the
+    address cannot be used. ``transport``: tests answer without a network."""
+    target = url.rstrip("/") + "/rest/v1/"
+    headers = {"apikey": service_key, "Authorization": f"Bearer {service_key}"}
+    try:
+        with httpx.Client(timeout=timeout, transport=transport, follow_redirects=False) as client:
+            with client.stream("GET", target, headers=headers) as response:
+                return response.status_code
+    except Exception as exc:   # httpx errors, a malformed address
+        raise DBUnreachable(type(exc).__name__) from None
+
+
+async def public_names(url: str, *, timeout: float = CATALOG_TIMEOUT_S) -> tuple[frozenset[str], frozenset[str]]:
+    """(table names, function names) of the ``public`` schema over one direct connection to
+    ``url``, read from the catalog (no row of any table). The connection is opened and closed
+    here, within about ``timeout`` seconds for each step; ``DBUnreachable`` otherwise."""
+    try:
+        conn = await asyncio.wait_for(
+            asyncpg.connect(url, timeout=timeout, command_timeout=timeout, statement_cache_size=0),
+            timeout * 2)
+    except Exception as exc:   # refused, timed out, wrong password, malformed address
+        raise DBUnreachable(type(exc).__name__) from None
+    try:
+        tables = await conn.fetch(_PUBLIC_TABLES)
+        functions = await conn.fetch(_PUBLIC_FUNCTIONS)
+    except Exception as exc:
+        raise DBUnreachable(type(exc).__name__) from None
+    finally:
+        try:
+            await asyncio.wait_for(conn.close(), timeout)
+        except Exception:
+            conn.terminate()
+    return frozenset(row[0] for row in tables), frozenset(row[0] for row in functions)
 
 
 async def create_pool(url: Optional[str] = None, *, max_size: int) -> asyncpg.Pool:

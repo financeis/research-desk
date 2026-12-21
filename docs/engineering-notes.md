@@ -73,7 +73,7 @@
 1. `research_desk/features/<기능>/` 폴더와 `__init__.py`(다른 칸이 쓸 이름만 명시적으로 묶음), 필요한 칸(`router.py`·`service.py`·`store.py`·`logic.py`·`settings.py`·`jobs.py`), `tests/__init__.py`.
 2. 준비 실패를 `NotReady("<고정 한국어 기능 이름>", "<고정 이유>")`로 낸다. 실패를 기억하지 않는다.
 3. 웹 주소가 있으면 `research_desk/web/app.py`의 `FEATURES`에 한 줄. 명령이 있으면 `jobs.py`의 `register(subparsers)`를 창구에서 `register_jobs`로 묶고, `research_desk/cli.py`에 창구 import 한 줄과 `build_parser` 등록 한 줄(종료 코드: 준비 문제 4). 명령이 있는 기능은 창구 최상위에 FastAPI를 부르지 않는 이름만 두고, 웹 주소도 있으면 라우터 대신 `web_router()`를 둔다.
-4. 새 표가 있으면 마이그레이션 파일 + 구조 검사 규칙의 표 주인 목록. 새 외부 라이브러리는 `core`에 두고 외부 도구 목록에 더한다.
+4. 새 표가 있으면 마이그레이션 파일 + 구조 검사 규칙의 표 주인 목록 + 설치 점검의 이름 목록(`research_desk/doctor/names.py`, 새 DB 함수도). 새 외부 라이브러리는 `core`에 두고 외부 도구 목록에 더한다.
 5. 확인: `PYTHONIOENCODING=utf-8 .venv\Scripts\python.exe -m pytest -q -p no:cacheprovider`가 통과하고, 구조 검사에 위반이 없고, 그 기능만 준비에 실패시켰을 때 다른 주소와 `/api/health`가 200인지 테스트로 본다. 명령을 붙였으면 `research_desk/tests/test_cli.py`의 "명령 없는 실행은 무거운 패키지를 불러오지 않는다" 확인이 통과하는지 보고, 그 명령이 새로 끌어오는 무거운 패키지가 있으면 그 목록(`NOT_LOADED_WITHOUT_A_COMMAND`)에 더한다.
 
 ### 유사 기업 동의어표 고치기

@@ -20,6 +20,8 @@ normalized — some stored names have decomposed (NFD) Hangul and must keep it.
 - ``upload_pdf(relative, path)``: one PUT with ``Content-MD5`` when on, nothing when off.
 - ``put_file``, ``download_to``, ``remote_listing``, ``object_name``, ``etag_matches``: what the
   ``pdfs`` commands use (the BULK client: generous timeouts and retries).
+- ``check_bucket()``: one ``head_bucket`` for the ``doctor`` command (the PROBE client: one try,
+  short waits).
 
 Any other remote failure (connection, permission, a short, slow or corrupt download) is
 ``StorageUnavailable``. Its text names the operation and the error code only: never the access
@@ -95,7 +97,14 @@ CACHE_CONNECT_TIMEOUT_S = 5
 CACHE_READ_TIMEOUT_S = 10
 CACHE_MAX_RETRIES = 1
 CACHE_DEADLINE_S = 35
-_MAX_BACKOFF_S = 20               # botocore standard mode: the cap of one wait
+#
+# PROBE — check_bucket (the doctor command): one try, connect 5 s, each socket wait 5 s, so a
+# blocked network is a quick answer (about 10 s at most, name lookup aside).
+PROBE = "probe"
+PROBE_CONNECT_TIMEOUT_S = 5
+PROBE_READ_TIMEOUT_S = 5
+PROBE_MAX_RETRIES = 0
+_MAX_BACKOFF_S = 20              # botocore standard mode: the cap of one wait
 _RETRY_AFTER_EXTRA_S = 5          # botocore standard mode: the most x-amz-retry-after adds
 CHUNK_BYTES = 1024 * 1024         # reading a local file for its md5
 PIECE_BYTES = 64 * 1024           # one read of a download body
@@ -380,8 +389,8 @@ def reset_clients() -> None:
 
 
 def _build_client(remote: RemoteSettings, purpose: str):
-    """A boto3 S3 client for ``remote`` (boto3 is imported here, on first use): the BULK or the
-    CACHE timeouts and retries (see the comments at BULK and CACHE)."""
+    """A boto3 S3 client for ``remote`` (boto3 is imported here, on first use): the BULK, CACHE or
+    PROBE timeouts and retries (see the comments at BULK, CACHE and PROBE)."""
     import boto3
     from botocore.config import Config
 
@@ -389,6 +398,8 @@ def _build_client(remote: RemoteSettings, purpose: str):
         logging.getLogger(name).setLevel(logging.WARNING)
     if purpose == CACHE:
         connect, read, retries = CACHE_CONNECT_TIMEOUT_S, CACHE_READ_TIMEOUT_S, CACHE_MAX_RETRIES
+    elif purpose == PROBE:
+        connect, read, retries = PROBE_CONNECT_TIMEOUT_S, PROBE_READ_TIMEOUT_S, PROBE_MAX_RETRIES
     else:
         connect, read, retries = CONNECT_TIMEOUT_S, READ_TIMEOUT_S, MAX_RETRIES
     config = Config(
@@ -666,3 +677,20 @@ def remote_listing(progress: Optional[Callable[[int], None]] = None) -> dict[str
     except Exception as exc:
         raise _unavailable(remote, "list_objects_v2", exc) from None
     return listing
+
+
+def check_bucket() -> None:
+    """One ``head_bucket`` of the configured bucket with the PROBE client (one try, 5 s waits):
+    returns when the store answers that the bucket is there (an empty bucket too). Reads, lists and
+    writes no object.
+
+    StorageConfigError when the remote is off or a setting is wrong; StorageUnavailable (the
+    operation and the error code only) when there is no such answer — a refused key, a missing
+    bucket, no connection.
+    """
+    remote = _required_remote()
+    client = _client(remote, PROBE)
+    try:
+        client.head_bucket(Bucket=remote.bucket)
+    except Exception as exc:
+        raise _unavailable(remote, "head_bucket", exc) from None

@@ -86,7 +86,7 @@
    - 명령이 실행 중에 FastAPI를 부르는 창구(예: reports)를 쓰면 그 명령은 웹 패키지(`requirements-workspace.txt`)가 있어야 돈다. `peers build`가 그렇다.
    - 명령은 시작할 때 `settings.load_env()`를 부른다. 준비 문제(키·설정·파일 없음)는 아무 일도 하기 전에 이유 한 줄을 stderr에 내고 종료 코드 4로 끝난다. 4는 다시 돌려도 저절로 풀리지 않는 상태라는 뜻이다(기다리면 풀리는 상태는 1). 정상은 0, 인자 오류는 argparse의 2, `--help`는 0이다.
    - 정해진 시간 실행은 윈도우 작업 스케줄러가 `scripts/`의 `.ps1`을 부르고, 그 스크립트가 저장소 폴더로 옮겨 `python -m research_desk <명령>`을 실행하는 방식이다(`scripts/run-prices.ps1`은 `prices update` 뒤 0일 때만 `flows update`를 잇는다). 한국어가 든 `.ps1`은 UTF-8(BOM 포함)로 저장한다. Windows PowerShell 5.1은 BOM 없는 스크립트를 시스템 코드 페이지(949)로 읽어 한국어가 깨진다.
-4. 새 표를 만들면 `migrations/`에 SQL을 더하고, 그 표와 주인 칸을 `research_desk/tests/architecture_rules.py`의 `TABLE_OWNERS`에 등록한다. 등록하지 않은 표는 구조 검사가 지키지 못한다. 여러 기능이 같이 쓰는 데이터는 기능 하나가 주인이 되고, 나머지는 그 창구로 읽는다(주가는 prices가 주인이라, 수급 탭의 주가선도 `prices.daily_closes()`로 읽는다). DB 함수를 만들면 구조 검사가 `.rpc(…)`를 보지 않으므로 주인 기능만 부르는지 리뷰에서 지킨다.
+4. 새 표를 만들면 `migrations/`에 SQL을 더하고, 그 표와 주인 칸을 `research_desk/tests/architecture_rules.py`의 `TABLE_OWNERS`에, 표 이름(DB 함수면 함수 이름)을 설치 점검의 `research_desk/doctor/names.py`에 등록한다(빠지면 `doctor/tests/test_names.py`가 실패한다). 등록하지 않은 표는 구조 검사가 지키지 못한다. 여러 기능이 같이 쓰는 데이터는 기능 하나가 주인이 되고, 나머지는 그 창구로 읽는다(주가는 prices가 주인이라, 수급 탭의 주가선도 `prices.daily_closes()`로 읽는다). DB 함수를 만들면 구조 검사가 `.rpc(…)`를 보지 않으므로 주인 기능만 부르는지 리뷰에서 지킨다.
 5. 테스트를 더한다(아래).
 
 ## 테스트

@@ -1,10 +1,10 @@
-"""구조 규칙 검사기 (spec §3의 R1~R11). test_architecture.py가 이것을 부른다.
+"""구조 규칙 검사기 (spec §3의 R1~R11과 R12). test_architecture.py가 이것을 부른다.
 
 파일을 실행하지 않고 AST로 읽는다. 검사 범위는 넘겨받은 research_desk/ 폴더 안뿐이다.
 그 안에서도 `__pycache__`와 점(.)으로 시작하는 폴더는 건너뛴다.
 
 **칸 판정** (research_desk/ 기준 경로)
-- `core/`, `domain/`, `collector/`, `tagger/`, `web/` 아래 → 그 칸
+- `core/`, `domain/`, `collector/`, `tagger/`, `web/`, `doctor/` 아래 → 그 칸
 - `features/<기능>/` 폴더 아래 → `features/<기능>`
 - `cli.py`, `__main__.py` → 입구
 - 그 밖(`__init__.py`, `features/__init__.py`, 칸 밖에 놓인 파일) → 패키지 뿌리
@@ -31,6 +31,10 @@
 - R11: `.table('<표>')` 호출(supabase-py의 별칭 `.from_('<표>')` 포함)과, docstring이 아닌 문자열의 FROM/UPDATE/INTO/JOIN <표>
   (대소문자 무시, 단어 경계, `public.`·큰따옴표 허용)는 주인 칸에만 있어야 한다.
   docstring = 모듈·클래스·함수 본문의 첫 문장인 문자열.
+- R12: `doctor`(설치 점검)는 `core`·`domain`·자기 칸과, web 칸에서는 웹 시작 규칙 모듈
+  `research_desk.web.settings` 하나만 import한다(`web` 명령이 켜질지 같은 규칙으로 보려고. 그 모듈은
+  FastAPI 없이 표준 라이브러리·`core.settings`·`web.access`만 쓴다). 다른 칸은 R1~R5·R7·R8대로
+  `doctor`를 import하지 못한다(입구만 등록 함수를 쓴다).
 """
 from __future__ import annotations
 
@@ -58,11 +62,12 @@ RULE_NAMES = {
     9: "R9 외부 도구",
     10: "R10 옛 코드",
     11: "R11 표 주인",
+    12: "R12 doctor",
 }
 
 ROOT = "패키지 뿌리"
 ENTRY = "입구"
-SIMPLE_AREAS = ("core", "domain", "collector", "tagger", "web")
+SIMPLE_AREAS = ("core", "domain", "collector", "tagger", "web", "doctor")
 ENTRY_MODULES = ("cli", "__main__")
 
 # R1~R4: 칸 → (규칙 번호, import해도 되는 칸, 설명)
@@ -72,6 +77,10 @@ ALLOWED_AREAS = {
     "collector": (3, ("core", "domain", "collector"), "collector는 core·domain·collector만 import한다"),
     "tagger": (4, ("core", "domain", "tagger"), "tagger는 core·domain·tagger만 import한다"),
 }
+
+# R12: doctor가 import해도 되는 칸과, 그 밖에서 하나만 허용하는 모듈(web 명령의 시작 규칙)
+DOCTOR_AREAS = ("core", "domain", "doctor")
+WEB_START_RULE = f"{PACKAGE}.web.settings"
 
 # R9: 외부 도구(최상위 모듈 이름) → 쓸 수 있는 칸
 EXTERNAL_TOOL_AREAS = {
@@ -368,6 +377,11 @@ class _Checker:
             if target_area in ("collector", "tagger", "web"):
                 return 5, f"기능은 collector·tagger·web·cli를 import하지 않는다. 금지: {target}"
             return 5, f"기능은 core·domain·자기 기능·다른 기능의 공개 창구만 import한다. 금지: {target}"
+        if area == "doctor":
+            if target_area in DOCTOR_AREAS or imp.target == WEB_START_RULE:
+                return None
+            return 12, ("doctor는 core·domain·doctor와 웹 시작 규칙 "
+                        f"`{WEB_START_RULE}`만 import한다. 금지: {target}")
         if area == "web":
             if target_area in ("core", "domain", "web"):
                 return None

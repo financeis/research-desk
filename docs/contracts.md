@@ -190,6 +190,7 @@
 | `pdfs audit` | `--hash`(파일을 모두 읽어 SHA-256도 DB와 비교) | stdout에 JSON 하나(아래 "`pdfs` 보고"). 진행은 stderr(파일 이름 없음). 보관소 설정은 보지 않는다 | 0 문제 없음 / 1 문제 있음·중단·실행 중 오류 / 4 준비 문제 / 2 인자 오류 |
 | `pdfs push` | `--dry-run`, `--limit N`(1 이상), `--concurrency N`(1~32, 기본 8) | 같음 | 같음(올리기가 잇달아 실패해 멈춰도 1) |
 | `pdfs verify` | `--sample N`(0 이상, 기본 0) | 같음 | 같음 |
+| `doctor` | `--profile full\|web`(기본 full), `--json` | 설치 점검 표(아래 "`doctor` 보고"), `--json`이면 JSON 하나. 둘 다 stdout, stderr는 비어 있다. 아무것도 바꾸지 않는다 | 0 필수 점검이 모두 정상 / 4 필수 점검 중 정상이 아닌 것이 있음 / 2 인자 오류 |
 
 ### 분류 배치 보고 (`tag run`, `tag escalate`)
 
@@ -227,6 +228,33 @@
 - stderr: 진행 줄 `pdfs <하위 명령>: …`(5초에 한 번, 파일 이름 없음). Ctrl+C면 `중단했습니다. 그때까지의 결과를 냅니다.`, 잇단 실패로 멈추면 `올리기가 20번 잇달아 실패해 멈췄습니다. 마지막 오류: <이유>`.
 - 준비 문제(4, stdout 비움, 아무것도 읽거나 올리지 않음): `PDF 명령(pdfs <하위 명령>)을 시작하지 않았습니다. 이유: <이유>`. 이유는 이 순서로 `DB 접속 설정(SUPABASE_URL, SUPABASE_SERVICE_KEY)이 없습니다` → (`push`·`verify`만) `PDF 보관소 설정 오류: <이유>`(`tag run`과 같은 이유 문장, 꺼져 있으면 `원격 보관소가 꺼져 있습니다(STORAGE_REMOTE=s3가 아닙니다)`). 보관소를 켰는데 boto3가 설치되어 있지 않은 것도 이 설정 확인이 DB를 읽기 전에 찾는다(`PDF 보관소 설정 오류: boto3가 설치되어 있지 않습니다(pip install -r requirements.txt)`, `tag`·`collect`·웹도 같은 이유 문장).
 - 실행 중 오류(1, stdout 비움): `PDF 명령(pdfs <하위 명령>)을 마치지 못했습니다: <예외 이름>: <내용>` — 보관소 목록을 못 읽음(열쇠가 틀림 `InvalidAccessKeyId`·`AccessDenied` 포함), DB를 못 읽음 등. 보관소 문장에는 주소·키가 들어가지 않는다.
+
+### `doctor` 보고
+
+새로 설치한 PC나 컨테이너에 무엇이 빠졌는지 본다. 파일을 쓰지 않고, AI·KIS·텔레그램에 접속하지 않고, DB 표의 행을 읽지 않는다. `.env`는 시작할 때 한 번 읽는다(있으면. 이미 있는 환경 변수가 이긴다 — 컨테이너처럼 `.env` 없이 환경 변수만 있어도 된다). 비밀 값은 출력하지 않고 설정 이름만 쓴다.
+
+- 점검마다 `정상`·`문제`·`건너뜀` 중 하나와 한국어 한 줄(찾은 것, 또는 고치는 법). 점검 안에서 예상하지 못한 오류가 나면 그 점검만 `문제`(`점검 중 예상하지 못한 오류가 났습니다(<예외 이름>)`)이고 나머지는 계속 본다.
+- 점검과 프로필(필수 / 선택 / -: 그 프로필에서는 보지 않고 `건너뜀`):
+
+| 키 | 항목 | full | web | 보는 것 |
+|---|---|---|---|---|
+| `settings` | 설정 값 | 필수 | 필수 | `SUPABASE_URL`·`SUPABASE_SERVICE_KEY`(full은 `SUPABASE_DB_URL`도). 빈 값은 없는 것 |
+| `db_rest` | DB 연결(REST) | 필수 | 필수 | `GET <SUPABASE_URL>/rest/v1/`을 서비스 키로 한 번(5초). 200이면 정상, 401·403은 키 거부. 설정이 없으면 `건너뜀` |
+| `db_direct` | DB 직접 연결과 표 | 필수 | - | `SUPABASE_DB_URL`로 연결(5초)해 `public`의 표·DB 함수 이름만 읽어 필요한 표 15개·DB 함수 4개(`migrations/*.sql`이 만드는 것)와 맞춰 본다 |
+| `stock_list` | 종목표 버전 | 필수 | 필수 | `KRX_CSV_PATH`를 읽고 버전 정보 파일과 지문이 맞는지 |
+| `pdf_store` | PDF 보관소 | 필수 | 필수 | `STORAGE_BASE_DIR`가 있는 폴더인지. 원격 보관소가 켜져 있으면 설정이 맞는지와 버킷 확인 요청(`head_bucket`) 한 번(한 번만 시도, 5초) — 빈 버킷도 정상 |
+| `frontend` | 화면 빌드 | 필수 | 필수 | `frontend/dist/index.html`이 있는지 |
+| `web_start` | 웹 시작 규칙 | 필수 | 필수 | `web` 명령과 같은 규칙으로 서버가 켜질지(로그인 없이 바깥에 열리면 `문제`, 이유는 `web`의 문구 그대로) |
+| `ai_keys` | AI 키 | 선택 | 선택 | `OPENAI_API_KEY`·`ANTHROPIC_API_KEY` 중 있는 것. web은 분석 모델(`LLM_MODEL_PHASE2`)이 `codex:`이거나 그 모델의 키가 없으면 `문제` |
+| `telegram` | 텔레그램 | 선택 | - | `TELEGRAM_API_ID`(숫자)·`TELEGRAM_API_HASH`·`TELEGRAM_CHANNEL`과 세션 파일 `sessions/<TELEGRAM_SESSION_NAME, 기본 samstudy>.session`이 있는지(열지 않는다) |
+| `kis` | KIS 키 | 선택 | - | `KIS_APP_KEY`·`KIS_APP_SECRET`이 있는지(`KIS_TOKEN_CACHE`가 없으면 알림 한마디) |
+| `codex` | codex CLI | 선택 | - | `CODEX_BIN`이 가리키는 것, 없으면 PATH의 `codex` |
+| `git_hooks` | git 커밋 검사 | 선택 | - | git으로 받은 폴더일 때만 `git config --get core.hooksPath`가 `.githooks`인지(5초). 아니면 `건너뜀` |
+
+- 네트워크 점검 셋은 시간 한도가 있어 막힌 네트워크에서도 몇 초 안에 `문제`로 끝난다(모두 막혀도 15초 남짓). 오류는 예외 이름만 쓴다(주소·키·비밀번호 없음). 보관소 오류는 `PDF 보관소 요청이 실패했습니다: head_bucket (<예외 이름> <코드> HTTP <상태>)`.
+- 표: 첫 줄 `Research Desk 설치 점검 (프로필: <프로필>, .env 파일: 읽음|없음(환경 변수만))`, 빈 줄, 머리줄 `상태  구분  항목  설명`, 점검마다 한 줄(한글은 두 칸으로 세어 열을 맞춘다), 빈 줄, `결과: 필수 점검 N개가 모두 정상입니다. 준비됨(종료 코드 0)` 또는 `결과: 필수 점검 N개 중 M개가 정상이 아닙니다(<항목>, …). 준비 안 됨(종료 코드 4)`. 선택 점검에 문제가 있으면 마지막에 `선택 점검의 문제 K개는 그 일을 이 PC에서 하지 않으면 그대로 둬도 됩니다`.
+- `--json`: `{"profile", "env_file": true|false, "ready": true|false, "exit_code": 0|4, "checks": [{"key", "title", "need": "required"|"optional"|"off", "status": "ok"|"problem"|"skipped", "status_label": "정상"|"문제"|"건너뜀", "detail"}]}`(점검 순서는 위 표와 같다).
+- 필수 점검이 `건너뜀`이어도(앞의 설정이 없어 보지 못함) 정상이 아니므로 4다.
 
 ### 준비 문제(4)의 stderr 문구
 

@@ -36,7 +36,7 @@ telegram_report/
 │   ├── AGENTS.md                    ← 명령 입구(cli.py·__main__.py), 테스트 공통 준비, 구조 검사
 │   ├── core/AGENTS.md               ← 설정·DB 연결·AI 호출·임베딩·KIS·MongoDB·PDF (업무 개념을 모르는 공용 설비)
 │   ├── domain/AGENTS.md             ← 분류 체계 값, 분석 대상 규칙, 종목표와 버전
-│   ├── collector/AGENTS.md          ← 텔레그램 → PDF + pending 행
+│   ├── collector/AGENTS.md          ← 텔레그램 → PDF + pending 행, 모은 PDF를 원격 보관소로 옮기고 맞춰 보기(pdfs audit·push·verify)
 │   ├── tagger/AGENTS.md             ← pending → auto / review_needed (LangGraph 행 그래프)
 │   ├── features/
 │   │   ├── AGENTS.md                ← 기능 폴더 모양, 공개 창구(명령이 있는 기능의 창구 포함), 기능 사이 의존, 새 기능 붙이는 법
@@ -50,11 +50,12 @@ telegram_report/
 │   │   ├── peers/AGENTS.md          ← 연 1회 유사도 계산(peers build·inspect), 유사 기업·테마 검색 주소, 유사 기업 표
 │   │   ├── flows/AGENTS.md          ← 매일 수급 갱신(flows update), 수급 랭킹·기업 수급 주소, 수급 표 네 개와 DB 함수 두 개
 │   │   └── freshness/AGENTS.md      ← 모든 화면 맨 위 상태 줄(자료 기준일)
-│   └── web/AGENTS.md                ← 웹 서버 조립, 공통 보안 장치, 기능 등록 목록
+│   ├── web/AGENTS.md                ← 웹 서버 조립, 공통 보안 장치, 기능 등록 목록
+│   └── doctor/AGENTS.md             ← 설치 점검(doctor): 새 PC·컨테이너에 빠진 것을 보기만 함, 필요한 표·DB 함수 이름 목록
 ├── frontend/                        ← React 화면 (빌드 결과 frontend/dist를 웹 서버가 내줌. 유사 기업·테마 검색은 src/peers/, 수급 랭킹·수급 탭은 src/flows/, 상태 줄은 src/freshness/)
 │   └── AGENTS.md                    ← 화면 파일 지도, 서버 문장·값 목록의 사본이 있는 곳, 보기 이름, 브라우저 저장 키, 확인 방법
 ├── migrations/                      ← DB 구조·데이터 변경 SQL (번호 순서, 수동 적용)
-├── scripts/                         ← run-batches.ps1(백필 반복 분류), start-workspace.ps1(웹앱 빌드·실행), run-prices.ps1(매일 주가 갱신, 성공하면 이어서 수급 갱신. 작업 스케줄러가 부름)
+├── scripts/                         ← run-batches.ps1(백필 반복 분류), start-workspace.ps1(웹앱 빌드·실행), run-prices.ps1(매일 주가 갱신, 성공하면 이어서 수급 갱신. 작업 스케줄러가 부름), check-network.ps1(새 PC·회사 네트워크가 무엇을 막는지 조사. 아무것도 설치하지 않음)
 └── .githooks/                       ← 커밋·병합 커밋마다 전체 테스트
 ```
 

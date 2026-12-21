@@ -106,6 +106,7 @@ reports (auto / review_needed) ──(같은 직접 연결)──▶ tag requeue
 | `features/flows` | 매일 수급 갱신 명령(`flows update`), 수급 랭킹·기업 수급 주소, 수급 표 네 개와 DB 함수 두 개 | `core`, `domain`, 기능 `prices`·`coverage`(둘 다 함수 안에서만) |
 | `features/freshness` | 모든 화면 맨 위 상태 줄의 주소(`/api/freshness`). 자기 표·설정 없음 | `core`, `domain`, 기능 `prices`·`flows`·`reports` |
 | `web` | 웹 서버 조립: 공통 보안 장치, 오류 응답, 화면 파일, 기능 등록 목록. 업무 처리를 하지 않는다 | `core`, `domain`, 기능의 공개 창구 |
+| `doctor` | 설치 점검 명령(`doctor`): 설정, DB 연결과 표·DB 함수 이름, 종목표 버전, PDF 보관소, 화면 빌드, 웹 시작 규칙, AI 키·텔레그램·KIS·codex·커밋 검사를 보기만 한다. 필요한 표·DB 함수 이름 목록(`doctor/names.py`). 등록은 `doctor/cli.py`, 점검은 명령이 돌 때만 불러온다 | `core`, `domain`, 웹 칸에서는 웹 시작 규칙 `web/settings.py` 하나 |
 
 - 기능끼리는 상대 기능의 `__init__.py`가 내보낸 이름으로만 주고받는다. 기능 사이 의존은 위 표에 적힌 방향(`reports → analysis`, `compare → reports·analysis`, `coverage → reports`, `review → coverage`, `peers → coverage·prices·reports`, `flows → prices·coverage`, `freshness → prices·flows·reports`)뿐이고, 거꾸로나 순환은 없다. `prices`는 다른 기능을 쓰지 않는다.
 - `analysis`에 웹 주소가 없는 이유: 리포트 목록이 분석 결과를 붙이려면 `reports`가 `analysis`를 써야 한다. `analysis`가 리포트 행을 직접 읽으면 서로 물고 물린다. 그래서 `analysis`는 받은 행을 분석만 하고, 분석 주소는 `reports`가 맡는다.
@@ -113,6 +114,7 @@ reports (auto / review_needed) ──(같은 직접 연결)──▶ tag requeue
 - `peers`가 `reports`를 명령 함수 안에서만 쓰는 이유: 명령 입구는 모든 명령에서 `peers` 창구를 import하는데, 리포트 창구는 FastAPI를 불러온다. 분류 진행 확인은 `peers build`가 실행될 때만 필요하다. 그래서 `peers build`는 실행될 때 웹 패키지가 있어야 한다.
 - 명령이 있는 기능(`prices`, `peers`, `flows`)의 창구는 FastAPI를 부르지 않는 이름만 묶는다. 웹 주소가 있으면(`peers`, `flows`) 웹 조립부가 창구의 `web_router()`를 불러 라우터를 받는다. 명령 없이 `python -m research_desk`를 실행하면 FastAPI·uvicorn·웹 앱·LangGraph·pymongo·유사 기업 웹 쪽·수급 웹 쪽이 올라오지 않는다.
 - `flows`가 `prices`·`coverage`를 함수 안에서만 쓰는 이유: 명령 입구는 모든 명령에서 `flows` 창구를 import하는데, 커버리지 창구는 라우터를 묶고 있어 FastAPI를 불러온다. 주가 창구도 수급 갱신의 거절 확인·시총 읽기와 수급 탭의 종가 읽기 때만 필요하다.
+- `doctor`가 웹 칸의 `web/settings.py` 하나만 쓰는 이유: "웹 서버가 켜질까"를 `web` 명령과 똑같은 규칙으로 봐야 한다. 규칙을 베끼면 두 곳이 어긋날 수 있고, 규칙을 `core`로 옮기면 웹 칸의 설정이 흩어진다. 그 파일은 FastAPI 없이 표준 라이브러리·`core.settings`·`web/access.py`만 쓰므로 점검이 웹 서버를 불러오지 않는다. 다른 칸은 `doctor`를 쓰지 않는다(입구만 등록 함수를 쓴다).
 - 이 칸 경계와 아래 표 주인은 `research_desk/tests/test_architecture.py`가 모든 테스트 실행(그리고 모든 커밋)에서 검사한다.
 
 ## DB 표와 주인

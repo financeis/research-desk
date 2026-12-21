@@ -7,7 +7,7 @@ Ported from langgraph_tagger/tests/test_cli.py:
 New:
 - ``--help`` exits 0 on every command; no command, an unknown command and bad arguments are
   argparse's usage error: exit 2 with the usage, no command run;
-- the help lists the commands in the order ``{collect,tag,web,stocks,prices,peers,flows,pdfs}``;
+- the help lists the commands in the order ``{collect,tag,web,stocks,prices,peers,flows,pdfs,doctor}``;
   ``prices``, ``peers`` and ``flows`` come through their feature windows' ``register_jobs``
   (docs/standards.md, 명령이 있는 기능의 창구);
 - a command's exit code comes back from ``main`` (collect without settings: 1, tag inspect without
@@ -19,7 +19,8 @@ New:
   ``tag escalate``, when they tag rows), nor pymongo, nor the peers web side
   (``research_desk.features.peers.router`` / ``.service``), nor the flows web side
   (``research_desk.features.flows.router``), nor boto3 / botocore, nor the ``pdfs`` commands'
-  module (``research_desk.collector.archive``);
+  module (``research_desk.collector.archive``), nor ``doctor``'s checks
+  (``research_desk.doctor.checks``) and the web start rule they use (``research_desk.web.settings``);
 - ``web``: the address line of the view, then the app of ``create_app()`` served on
   127.0.0.1:8520 (``uvicorn.run`` replaced: no server starts), exit 0;
 - ``stocks set-version``: the new version on stdout and exit 0, the version file with that version
@@ -76,7 +77,9 @@ ENV = ('TELEGRAM_API_ID', 'TELEGRAM_API_HASH', 'TELEGRAM_CHANNEL', 'TELEGRAM_CHA
 NOT_LOADED_WITHOUT_A_COMMAND = ('fastapi', 'uvicorn', 'research_desk.web.app', 'langgraph', 'pymongo',
                                 'research_desk.features.peers.router',
                                 'research_desk.features.peers.service',
-                                'research_desk.features.flows.router', 'boto3', 'botocore')
+                                'research_desk.features.flows.router', 'boto3', 'botocore',
+                                'research_desk.doctor.checks', 'research_desk.doctor.report',
+                                'research_desk.web.settings')
 DB_REASON = 'DB 접속 설정(SUPABASE_URL, SUPABASE_SERVICE_KEY)이 없습니다'
 
 # The first header cell has a line break inside quotes, like the real file.
@@ -152,14 +155,14 @@ def test_the_help_lists_every_command(capsys):
         main(['--help'])
     out = capsys.readouterr().out
     assert out.startswith('usage: research_desk ')
-    assert '{collect,tag,web,stocks,prices,peers,flows,pdfs}' in out
+    assert '{collect,tag,web,stocks,prices,peers,flows,pdfs,doctor}' in out
 
 
 COMMANDS = [[], ['collect'], ['tag'], ['tag', 'run'], ['tag', 'inspect'], ['tag', 'escalate'],
             ['tag', 'reset-worker'], ['tag', 'requeue'], ['web'], ['stocks'], ['stocks', 'set-version'],
             ['prices'], ['prices', 'update'], ['peers'], ['peers', 'build'], ['peers', 'inspect'],
             ['flows'], ['flows', 'update'], ['pdfs'], ['pdfs', 'audit'], ['pdfs', 'push'],
-            ['pdfs', 'verify']]
+            ['pdfs', 'verify'], ['doctor']]
 
 
 @pytest.mark.parametrize('command', COMMANDS, ids=lambda command: ' '.join(command) or 'research_desk')
@@ -237,6 +240,9 @@ USAGE_ERRORS = {
     'pdfs push: too many at once': ['pdfs', 'push', '--concurrency', '33'],
     'pdfs verify: not a number': ['pdfs', 'verify', '--sample', 'x'],
     'pdfs audit: unknown option': ['pdfs', 'audit', '--bogus'],
+    'doctor: unknown profile': ['doctor', '--profile', 'everything'],
+    'doctor: --profile without a value': ['doctor', '--profile'],
+    'doctor: an extra argument': ['doctor', 'extra'],
 }
 
 
@@ -292,7 +298,7 @@ def test_python_m_research_desk_without_a_command_exits_2_and_loads_no_web_packa
     imported = {line.rsplit('|', 1)[-1].strip() for line in result.stderr.splitlines()
                 if line.startswith('import time:')}
     assert {'research_desk.cli', 'research_desk.collector.cli', 'research_desk.tagger.cli',
-            'research_desk.web.server'} <= imported
+            'research_desk.web.server', 'research_desk.doctor.cli'} <= imported
     # the feature commands come through their windows (spec §13)
     assert {'research_desk.features.prices', 'research_desk.features.peers',
             'research_desk.features.flows'} <= imported
@@ -304,6 +310,9 @@ def test_python_m_research_desk_without_a_command_exits_2_and_loads_no_web_packa
     assert 'research_desk.tagger.requeue' not in imported
     # the pdfs commands' module loads only when one of them runs
     assert 'research_desk.collector.archive' not in imported
+    # doctor registers lightly: its checks, and the web start rule they read, load when it runs
+    assert not imported & {'research_desk.doctor.checks', 'research_desk.doctor.report',
+                           'research_desk.web.settings'}
     assert not {name for name in imported if name.split('.')[0] == 'langgraph'}
     assert 'LangChainPendingDeprecationWarning' not in result.stderr
     # spec §13's whole list: MongoDB and the peers web side load only when a command runs too

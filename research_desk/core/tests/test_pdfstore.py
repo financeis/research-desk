@@ -1271,3 +1271,73 @@ def test_the_fake_can_leave_out_the_etag(s3, storage):
     assert pdfstore.remote_listing() == {"a.pdf": (4, "")}
     with pytest.raises(StorageUnavailable):
         pdfstore.local_pdf("a.pdf")
+
+
+# ── doctor's one look at the bucket (check_bucket, the PROBE client) ────────
+
+def _probe(monkeypatch, answer):
+    """The remote store on, answered by a real PROBE client without a network; (sent, built)."""
+    _remote_env(monkeypatch)
+    client, sent = _wire_client(answer, purpose=pdfstore.PROBE)
+    built = []
+
+    def build(remote, purpose):
+        built.append(purpose)
+        return client
+
+    monkeypatch.setattr(pdfstore, "_build_client", build)
+    return sent, built
+
+
+def test_the_real_probe_client_tries_once_with_short_waits():
+    client, _ = _wire_client(lambda request: None, purpose=pdfstore.PROBE)
+    config = client.meta.config
+    assert client.meta.endpoint_url == ENDPOINT
+    assert config.signature_version == "s3v4"
+    assert config.s3["addressing_style"] == "path"
+    assert (config.connect_timeout, config.read_timeout) == (5, 5)
+    assert config.retries == {"total_max_attempts": 1, "mode": "standard"}
+
+
+def test_check_bucket_sends_one_head_of_the_bucket(monkeypatch, storage):
+    sent, built = _probe(monkeypatch, lambda request: AWSResponse(request.url, 200, {}, _Raw(b"")))
+    assert pdfstore.check_bucket() is None
+    (request,) = sent
+    assert request.method == "HEAD"
+    assert request.url.rstrip("/") == f"{ENDPOINT}/{BUCKET}"
+    assert built == [pdfstore.PROBE]
+    assert not storage.exists()   # nothing written, not even the cache folder
+
+
+@pytest.mark.parametrize("status", [403, 404, 500])
+def test_check_bucket_refused_missing_or_failing_is_unavailable_after_one_try(monkeypatch, storage,
+                                                                               status):
+    sent, _ = _probe(monkeypatch, lambda request: AWSResponse(request.url, status, {}, _Raw(b"")))
+    with pytest.raises(StorageUnavailable) as exc:
+        pdfstore.check_bucket()
+    assert str(exc.value) == f"PDF 보관소 요청이 실패했습니다: head_bucket (ClientError {status} HTTP {status})"
+    assert exc.value.__cause__ is None and exc.value.__suppress_context__
+    assert len(sent) == 1
+
+
+def test_check_bucket_without_a_connection_names_no_secret(monkeypatch, storage):
+    def answer(request):
+        raise EndpointConnectionError(endpoint_url=f"{ENDPOINT}/{BUCKET} {ACCESS_KEY} {SECRET_KEY}")
+
+    sent, _ = _probe(monkeypatch, answer)
+    with pytest.raises(StorageUnavailable) as exc:
+        pdfstore.check_bucket()
+    assert str(exc.value).startswith("PDF 보관소 요청이 실패했습니다: head_bucket (EndpointConnectionError")
+    _assert_no_secrets(str(exc.value))
+    assert len(sent) == 1
+
+
+def test_check_bucket_needs_the_remote_on_and_its_settings_right(monkeypatch, storage):
+    with pytest.raises(StorageConfigError) as exc:
+        pdfstore.check_bucket()
+    assert str(exc.value) == pdfstore.CONFIG_PREFIX + pdfstore.REMOTE_OFF
+    _remote_env(monkeypatch, STORAGE_S3_SECRET_ACCESS_KEY="")
+    with pytest.raises(StorageConfigError) as exc:
+        pdfstore.check_bucket()
+    assert "STORAGE_S3_SECRET_ACCESS_KEY" in str(exc.value)
+    _assert_no_secrets(str(exc.value))

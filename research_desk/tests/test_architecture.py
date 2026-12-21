@@ -1,4 +1,4 @@
-"""구조 규칙 검사 (spec §3, R1~R11).
+"""구조 규칙 검사 (spec §3, R1~R11과 R12).
 
 첫 테스트가 진짜 검사다: research_desk/ 아래 모든 파이썬 파일을 실행하지 않고 읽어서
 칸 사이 경계(import, 외부 도구, 옛 코드, 표 주인)를 확인한다. 규칙과 판정 방법은
@@ -73,6 +73,7 @@ CLEAN_TREE = {
     "cli.py": """
         from research_desk.collector.cli import register as register_collect
         from research_desk.core.settings import load_env
+        from research_desk.doctor.cli import register as register_doctor
         from research_desk.domain.stocks import write_version
         from research_desk.features.analysis import register_jobs as register_analysis_jobs
         from research_desk.tagger.cli import register as register_tag
@@ -323,6 +324,42 @@ CLEAN_TREE = {
         def register(subparsers):
             return None
     """,
+    "web/settings.py": """
+        from research_desk.core import settings
+
+        from . import access
+    """,
+    "web/access.py": "",
+    "doctor/__init__.py": '"""The doctor command."""\n',
+    "doctor/cli.py": """
+        def register(subparsers):
+            return None
+
+
+        def run(args):
+            from . import checks
+            return checks.run_checks(args.profile)
+    """,
+    "doctor/checks.py": """
+        from research_desk.core import db, pdfstore, settings
+        from research_desk.domain.stocks import StockList
+
+        from . import names
+        from .cli import PROFILES
+
+        TABLES = ("reports", "failed_attempts")
+
+
+        def check_web_start():
+            from research_desk.web import settings as web_settings
+            return web_settings.read()
+    """,
+    "doctor/names.py": 'TABLES = ("reports", "report_summaries")\n',
+    "doctor/tests/test_checks.py": """
+        from research_desk.doctor import checks
+        from research_desk.tests.architecture_rules import TABLE_OWNERS
+        from research_desk.web.app import DEFAULT_DIST
+    """,
     "tests/test_entry.py": """
         from research_desk.cli import main
         from research_desk.features.reports.store import report_rows
@@ -409,6 +446,87 @@ def test_r4_tagger_imports_only_core_domain_and_tagger(tmp_path):
         "tagger/state.py": "",
     })
     assert hits(check_tree(root)) == at("tagger/graph.py", 4, 5, 6, rule="R4 tagger")
+
+
+def test_r12_doctor_imports_only_core_domain_and_the_web_start_rule(tmp_path):
+    root = make_tree(tmp_path, {
+        "doctor/checks.py": """
+            from research_desk.core import db, settings
+            from research_desk.domain.stocks import StockList
+            from . import names
+            from research_desk.web import settings as web_settings
+            from research_desk.web.settings import read
+            import research_desk.web.settings
+            from research_desk.web import app
+            from research_desk.web.server import serve
+            from research_desk import web
+            from research_desk.collector import storage
+            from research_desk.tagger import graph
+            from research_desk.features.reports import get_report
+            from research_desk.features import companies
+            import research_desk.features
+            from research_desk.cli import main
+        """,
+        "doctor/names.py": "",
+        "web/settings.py": "",
+        "web/app.py": "",
+        "web/server.py": "",
+        "collector/storage.py": "",
+        "tagger/graph.py": "",
+        "features/reports/__init__.py": "from .service import get_report\n",
+        "features/reports/service.py": "def get_report():\n    return None\n",
+        "features/companies/__init__.py": "",
+    })
+    violations = check_tree(root)
+    assert hits(violations) == (at("doctor/checks.py", *range(7, 15), rule="R12 doctor")
+                                | at("doctor/checks.py", 15, rule="R8 입구"))
+    (one,) = [v for v in violations if v.line == 7]
+    assert "research_desk.web.app" in one.message and "research_desk.web.settings" in one.message
+
+
+def test_r12_no_other_area_imports_doctor_but_the_entry(tmp_path):
+    root = make_tree(tmp_path, {
+        "doctor/cli.py": "def register(subparsers):\n    return None\n",
+        "doctor/checks.py": "",
+        "cli.py": "from research_desk.doctor.cli import register as register_doctor\n",
+        "core/settings.py": "from research_desk.doctor import checks\n",
+        "domain/stocks.py": "from research_desk.doctor import checks\n",
+        "collector/run.py": "from research_desk.doctor.checks import run_checks\n",
+        "tagger/graph.py": "import research_desk.doctor\n",
+        "features/reports/service.py": "from research_desk.doctor import checks\n",
+        "web/app.py": "from research_desk.doctor.cli import register\n",
+        "doctor/tests/test_cli.py": "from research_desk.cli import main\nfrom research_desk.web import app\n",
+    })
+    assert hits(check_tree(root)) == (
+        at("core/settings.py", 1, rule="R1 core")
+        | at("domain/stocks.py", 1, rule="R2 domain")
+        | at("collector/run.py", 1, rule="R3 collector")
+        | at("tagger/graph.py", 1, rule="R4 tagger")
+        | at("features/reports/service.py", 1, rule="R5 기능")
+        | at("web/app.py", 1, rule="R7 web")
+    )
+
+
+def test_r12_doctor_keeps_external_tools_and_tables_out(tmp_path):
+    root = make_tree(tmp_path, {
+        "doctor/checks.py": """
+            import httpx
+            import asyncpg
+            from botocore.exceptions import ClientError
+
+
+            def rows(client):
+                client.table("reports").select("id").execute()
+                return "SELECT tablename FROM pg_catalog.pg_tables"
+
+
+            def count():
+                return "SELECT count(*) FROM reports"
+        """,
+        "doctor/names.py": 'TABLES = ("reports", "failed_attempts", "investor_flow_daily")\n',
+    })
+    assert hits(check_tree(root)) == (at("doctor/checks.py", 1, 2, 3, rule="R9 외부 도구")
+                                      | at("doctor/checks.py", 7, 12, rule="R11 표 주인"))
 
 
 # ── R5·R6: 기능 ───────────────────────────────────────────────────────────────
