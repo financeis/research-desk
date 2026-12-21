@@ -25,6 +25,37 @@ from typing import Optional
 from botocore.exceptions import ClientError
 
 
+# Remote store settings for tests that switch the store on (``remote_store``). The values look
+# like real ones so a test can check that none of them reaches an error text or a log.
+TEST_ENDPOINT_HOST = "0f1e2d3c4b5a69788796a5b4c3d2e1f0.r2.cloudflarestorage.com"
+REMOTE_ENV = {
+    "STORAGE_REMOTE": "s3",
+    "STORAGE_S3_ENDPOINT": f"https://{TEST_ENDPOINT_HOST}",
+    "STORAGE_S3_BUCKET": "research-pdfs",
+    "STORAGE_S3_ACCESS_KEY_ID": "test-access-key-id-4f2a",
+    "STORAGE_S3_SECRET_ACCESS_KEY": "test-secret-access-key-9c1b",
+}
+REMOTE_SECRETS = (TEST_ENDPOINT_HOST, REMOTE_ENV["STORAGE_S3_ACCESS_KEY_ID"],
+                  REMOTE_ENV["STORAGE_S3_SECRET_ACCESS_KEY"])
+
+
+def remote_store(monkeypatch, **overrides) -> "FakeS3":
+    """Switch the remote PDF store on for one test: ``REMOTE_ENV`` (plus ``overrides``; None
+    deletes a name) and ``core.pdfstore._build_client`` handing out a new in-memory bucket, which
+    is returned."""
+    from research_desk.core import pdfstore
+
+    for name, value in (REMOTE_ENV | overrides).items():
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    fake = FakeS3(bucket=REMOTE_ENV["STORAGE_S3_BUCKET"])
+    monkeypatch.setattr(pdfstore, "_build_client", lambda remote: fake)
+    pdfstore.reset_clients()
+    return fake
+
+
 def client_error(code: str, status: int, operation: str) -> ClientError:
     return ClientError({"Error": {"Code": code, "Message": f"{code} (fake)"},
                         "ResponseMetadata": {"HTTPStatusCode": status}}, operation)

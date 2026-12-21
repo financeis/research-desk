@@ -538,3 +538,40 @@ def test_answers_never_carry_local_paths_or_keys(client, db, storage):
     for text in texts:
         for secret in secrets:
             assert secret not in text, secret
+
+
+# ── the PDF, preview and pages through the remote PDF store (core.pdfstore) ──
+
+PDF_STORE_NOT_READY = ('검토 기능을 지금 쓸 수 없습니다: '
+                       'PDF 보관소 설정(STORAGE_REMOTE, STORAGE_S3_*)이 올바르지 않습니다')
+
+
+def test_a_pdf_only_in_the_remote_store_is_downloaded_once_for_pdf_preview_and_pages(
+        client, db, storage, monkeypatch, tmp_path):
+    from research_desk.core.tests.fake_s3 import remote_store
+    bucket = remote_store(monkeypatch)
+    content = make_pdf(tmp_path / 'made' / 'x.pdf', pages=2).read_bytes()
+    bucket.store('pdf/2026/1.pdf', content)
+    db.rows = [waiting(1)]
+
+    assert client.get('/api/review/1/pdf').content == content
+    assert client.get('/api/review/1/preview').json() == {'page_count': 2, 'preview_pages': 2}
+    assert client.get('/api/review/1/pages/2').content.startswith(b'\x89PNG')
+    assert bucket.count('get_object') == 1
+    assert (storage / '2026' / '1.pdf').read_bytes() == content
+
+
+def test_a_review_pdf_missing_in_the_remote_store_too_is_the_old_404(client, db, storage, monkeypatch):
+    from research_desk.core.tests.fake_s3 import remote_store
+    remote_store(monkeypatch)
+    db.rows = [waiting(1)]
+    for address in PREVIEW_ADDRESSES:
+        assert answer(client.get(address)) == (404, FILE_MISSING)
+
+
+def test_a_wrong_pdf_store_setting_makes_the_pdf_addresses_not_ready(client, db, storage, monkeypatch):
+    make_pdf(storage / '2026' / '1.pdf')
+    db.rows = [waiting(1)]
+    monkeypatch.setenv('STORAGE_REMOTE', 's3')     # on, but no endpoint, bucket or keys
+    for address in PREVIEW_ADDRESSES:
+        assert answer(client.get(address)) == (503, PDF_STORE_NOT_READY)

@@ -10,7 +10,7 @@
    collect ──(Supabase REST, 서비스 키)──▶ reports 새 행 (pending) / failed_attempts
 
 reports (pending) ──(Postgres 직접 연결 SUPABASE_DB_URL, asyncpg 풀 최대 10)──▶ tag run
-   tag run ──▶ 로컬 PDF 첫 1~3쪽 글자 (글자가 없으면 1쪽 그림) ──▶ LLM (Anthropic / OpenAI / Codex CLI)
+   tag run ──▶ PDF(저장 폴더, 없으면 원격 보관소에서 받아 둠) 첫 1~3쪽 글자 (글자가 없으면 1쪽 그림) ──▶ LLM (Anthropic / OpenAI / Codex CLI)
    tag run ──(같은 직접 연결, UPDATE 한 번)──▶ reports (auto / review_needed)
 
 reports (auto / review_needed) ──(같은 직접 연결)──▶ tag requeue (조건에 맞는 행 고르기, AI 없음)
@@ -31,7 +31,7 @@ reports (auto / review_needed) ──(같은 직접 연결)──▶ tag requeue
 브라우저 ──(HTTP 127.0.0.1:8520)──▶ web (FastAPI) ──▶ features/*
    features ──(Supabase REST, 서비스 키)──▶ reports 읽기·검토 쓰기, report_summaries 읽기·쓰기, 주가·유사 기업·수급 표 읽기
    features/peers ──(RPC: match_company_profiles / match_company_segments, pgvector 정확 탐색)──▶ Supabase
-   features ──▶ 로컬 PDF (보기·미리보기·분석 입력) ──▶ LLM (분석·비교 버튼을 눌렀을 때만)
+   features ──▶ PDF(저장 폴더, 없으면 원격 보관소에서 받아 둠) (보기·미리보기·분석 입력) ──▶ LLM (분석·비교 버튼을 눌렀을 때만)
    features/peers ──▶ OpenAI 임베딩 (테마 검색의 새 질의 하나)
 ```
 
@@ -43,14 +43,14 @@ reports (auto / review_needed) ──(같은 직접 연결)──▶ tag requeue
   - 웹앱의 테마 검색: 새 질의마다 임베딩 하나(같은 질의는 캐시, 유사 기업 기능의 동시 2개 자리).
   - 목록 보기·선택·커버리지·검토·유사 기업 탭·수급 갱신·수급 랭킹·수급 탭·상태 줄·`tag requeue`는 AI를 부르지 않는다. 유사 기업 탭은 저장된 임베딩으로 DB 함수가 계산한다.
 - **바깥 데이터를 가져오는 명령은 정해져 있다.** KIS는 `prices update`와 `flows update`만 부르고, 두 명령은 같은 예약 작업 안에서 차례로 돈다(같은 앱키·같은 토큰 파일. KIS를 쓰는 시간대는 하루 한 번). MongoDB는 `peers build`만 부른다. 웹앱은 KIS도 MongoDB도 부르지 않고 저장된 표만 읽는다. MongoDB의 사업보고서 텍스트는 이 저장소 밖의 DART 수집 프로그램이 채우고, 이 앱은 쓰지 않는다.
-- **PDF 파일은 로컬 디스크에만 있다.** DB에는 저장 폴더 기준 상대 경로(`file_path`)만 있다. 그래서 분류기와 웹앱은 수집기와 같은 PC, 같은 `STORAGE_BASE_DIR`에서 돌아야 한다.
+- **PDF 원본의 자리는 저장 폴더(`STORAGE_BASE_DIR`)이고, 원격 PDF 보관소(S3 호환, 대상은 Cloudflare R2)를 켜면(`STORAGE_REMOTE=s3`) 그 폴더는 보관소의 캐시가 된다.** DB에는 저장 폴더 기준 상대 경로(`file_path`)만 있고, 보관소 안의 이름(객체 키)은 `<STORAGE_S3_PREFIX><file_path>`(기본 앞머리 `pdf/`)다. PDF를 읽는 곳(분류기, `tag requeue --unreadable`의 1쪽 확인, 웹의 리포트·검토 PDF와 분석)은 모두 `core.pdfstore.local_pdf` 한 입구로 찾는다: 폴더에 있으면 그 파일, 없고 보관소가 켜져 있으면 받아서 폴더에 둔 뒤 그 파일. 보관소가 꺼져 있으면(기본) 예전과 똑같이 폴더만 보므로, 분류기와 웹앱은 수집기와 같은 PC, 같은 `STORAGE_BASE_DIR`에서 돌아야 한다.
 - **화면(`frontend/`, React + Vite)** 은 빌드 결과(`frontend/dist`)를 웹 서버가 `/`와 `/assets`로 내준다. 개발 중에는 Vite 개발 서버(5173)가 `/api`를 8520으로 넘긴다. 화면은 `/api/*` 주소와 응답 모양에만 의존하고 파이썬 코드를 모른다. 유사 기업 탭·테마 검색은 `frontend/src/peers/`, 수급 랭킹·수급 탭은 `frontend/src/flows/`, 상태 줄은 `frontend/src/freshness/`에 있다.
 
 ## 대표 흐름 — 리포트 분석 버튼 (`POST /api/reports/{rid}/analyze`, 다시 분석은 `?force=true`)
 
 1. 브라우저 → `web`: 허용 호스트 검사(127.0.0.1·localhost만) → 다른 출처의 쓰기 거절 검사 → `features/reports` 라우터.
 2. `features/reports`: 처음 쓰일 때 `.env`를 다시 읽고 REST 연결을 만든다(없으면 "리포트 기능 사용 불가" 503). 번호로 분석 대상 행 하나를 읽는다(없으면 404).
-3. `features/reports` → `features/analysis.analyze_report(row, force)`: 같은 리포트가 바쁘면(분석·지우기·비교 해석문 만들기 중) 409 → 웹 서버 전체 AI 자리 2개 중 하나를 잡음 → 단일종목이 아니면 422 → (다시 분석이 아니면) 재무 상세가 있는 저장 결과가 있으면 그대로 반환 → 모델 키·codex CLI 확인(없으면 "분석 기능 사용 불가" 503) → `core.pdf`로 저장 폴더 안 PDF를 찾아 모든 쪽 글자를 뽑음 → 글자가 사실상 없는지 판정.
+3. `features/reports` → `features/analysis.analyze_report(row, force)`: 같은 리포트가 바쁘면(분석·지우기·비교 해석문 만들기 중) 409 → 웹 서버 전체 AI 자리 2개 중 하나를 잡음 → 단일종목이 아니면 422 → (다시 분석이 아니면) 재무 상세가 있는 저장 결과가 있으면 그대로 반환 → 모델 키·codex CLI 확인(없으면 "분석 기능 사용 불가" 503) → `core.pdfstore`로 저장 폴더 안 PDF를 찾아(폴더에 없고 원격 보관소가 켜져 있으면 받아 둠) `core.pdf`로 모든 쪽 글자를 뽑음 → 글자가 사실상 없는지 판정.
    - 글자 분석: `core.llm`으로 AI 호출(시간 한도 180초, 일시 오류면 5초 뒤 1회 재시도) → 숫자 근거 확인.
    - 그림 분석: `core.pdf`가 1~20쪽을 크기 한도 안의 그림으로 그림 → `core.llm`으로 그림을 붙여 AI 호출(시간 한도 360초, 시간 초과는 재시도 없음) → 빈 답이면 422 → 신뢰도 최대 medium.
 
@@ -88,7 +88,7 @@ reports (auto / review_needed) ──(같은 직접 연결)──▶ tag requeue
 | 칸 | 역할 | 쓸 수 있는 칸 |
 |---|---|---|
 | `__main__.py`, `cli.py` | 명령 입구. 모든 명령을 여기서 등록 | 모든 칸의 등록 함수, `core`·`domain` 함수, 기능의 공개 창구 |
-| `core` | 공용 설비: `.env`·설정 값, Supabase REST·Postgres 연결과 트랜잭션, LLM 공급자 연결·재시도·그림 입력·임베딩, KIS Open API 클라이언트, MongoDB 읽기, PDF 열기·글자·그림(PyMuPDF 프로세스 전체 잠금). 업무 개념을 모른다 | 없음 (외부 도구만) |
+| `core` | 공용 설비: `.env`·설정 값, Supabase REST·Postgres 연결과 트랜잭션, LLM 공급자 연결·재시도·그림 입력·임베딩, KIS Open API 클라이언트, MongoDB 읽기, PDF 열기·글자·그림(PyMuPDF 프로세스 전체 잠금), 원격 PDF 보관소(S3 호환)와 그 캐시인 저장 폴더. 업무 개념을 모른다 | 없음 (외부 도구만) |
 | `domain` | 공용 기준: 분류 체계 값(`vocabulary.yaml`), "분석 대상"·"분석 대상 외 행 모양"·"되돌리는 모양"(`pending`으로 되돌릴 때의 값) 규칙, 종목표 읽기·조회·버전 | `core` |
 | `collector` | 텔레그램 → PDF + `pending` 행, 실패 기록 | `core`, `domain` |
 | `tagger` | `pending` → `auto`/`review_needed` (LangGraph 행 그래프), 발행처 사전과 조회(`tagger/vocabulary/`: `publishers.yaml` + 정식 이름·종류·파일 이름 표기 조회), 다시 분류 대기 명령 `tag requeue`(`tagger/requeue.py`) | `core`, `domain` |
@@ -142,6 +142,7 @@ reports (auto / review_needed) ──(같은 직접 연결)──▶ tag requeue
 | OpenAI API | 그 밖의 모델 이름, 그리고 모든 임베딩(`peers build`, 웹 테마 검색) | `OPENAI_API_KEY`. 유사 기업 기능은 프로필 모델이 Claude여도 임베딩 때문에 이 키가 필요하다 |
 | Codex CLI | 모델 이름이 `codex:<모델>` | 로컬 `codex exec` (ChatGPT 로그인 한도, API 키 없음) |
 | 한국투자증권 KIS Open API | `core.kis` ← `prices update`, `flows update` | httpx(HTTPS), 실전 서버 `KIS_BASE_URL`. `KIS_APP_KEY`·`KIS_APP_SECRET`(두 명령이 같은 값). 접근 토큰은 `KIS_TOKEN_CACHE`가 가리키는 masterdb의 토큰 파일에서 먼저 읽고(유효하면 KIS에 묻지 않는다), 없을 때만 실행마다 한 번 받아 그 파일에 쓴다. 주가: 수정주가 일봉(한 번에 100행)과 현재가. 수급: 투자자별 일별 매매(`FHPTJ04160001`, KRX만, 한 번에 30거래일, 백만 원). 초당 호출 수는 각각 `PRICES_MAX_CALLS_PER_SEC`·`FLOWS_MAX_CALLS_PER_SEC` 이하 |
+| 원격 PDF 보관소(S3 호환, 대상은 Cloudflare R2. 선택) | `core.pdfstore` ← `tag run`·`tag escalate`·`tag requeue --unreadable`, 웹의 리포트·검토 PDF와 분석 | boto3(HTTPS, 서명 v4, 경로 방식 주소, 일시 오류 재시도 5번). `STORAGE_REMOTE=s3`일 때만 쓰고, 비어 있으면 아무 데도 접속하지 않는다. `STORAGE_S3_ENDPOINT`·`STORAGE_S3_BUCKET`·`STORAGE_S3_ACCESS_KEY_ID`·`STORAGE_S3_SECRET_ACCESS_KEY`, 지역 `STORAGE_S3_REGION`(기본 `auto`), 이름 앞머리 `STORAGE_S3_PREFIX`(기본 `pdf/`). 받기는 GetObject 뒤 크기와 MD5(ETag)를 확인하고 임시 파일에서 제자리로 옮긴다 |
 | 로컬 MongoDB `FS.A001_v2` | `core.mongo` ← `peers build` | pymongo, 읽기만. 사업보고서 섹션 하나 = 문서 하나이고 `parser_version` 0.2.0 이상인 문서만 읽는다. `DART_MONGO_URL`·`DART_MONGO_DB`·`DART_MONGO_COLLECTION` |
 | LangSmith | 선택 | `LANGSMITH_TRACING=true`면 LangGraph 실행과 LLM 호출 기록을 보냄(분류의 1쪽 그림 포함) |
 | Windows PowerShell 5.1 | `tag requeue --apply` | `Get-CimInstance Win32_Process`로 이 PC에서 백필·재처리·수집·웹앱이 도는지 확인(새 패키지 없음) |

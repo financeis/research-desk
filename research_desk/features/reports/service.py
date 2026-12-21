@@ -27,6 +27,12 @@ reads the row the same way, then ``analysis.delete_summary`` (409 while the repo
 slot, no model key, any report type) and answers the public report with no summary. Summaries
 come from ``analysis.summaries_for`` (active version, 100 ids per query).
 
+The PDF: ``core.pdfstore.local_pdf`` after ``load_env()`` — a ``.pdf`` inside the storage folder,
+downloaded first from the remote PDF store when that is on and the file is not here yet; the 404
+texts are the old ones. A wrong remote store setting is
+``NotReady("리포트", "PDF 보관소 설정(STORAGE_REMOTE, STORAGE_S3_*)이 올바르지 않습니다")`` (the
+cause in the local log); a store that cannot be reached is the web app's general 503.
+
 The public report shape never carries file_path, the storage folder or keys (spec §6).
 ``report_row`` returns the DB row itself (file_path included) for other features' work, never
 for the browser.
@@ -43,7 +49,7 @@ from typing import Any, Iterable, Mapping, Optional
 import pandas as pd
 from fastapi import HTTPException
 
-from research_desk.core import db, pdf, settings
+from research_desk.core import db, pdf, pdfstore, settings
 from research_desk.domain.stocks import (
     VERSION_INVALID,
     VERSION_MISMATCH,
@@ -60,6 +66,7 @@ logger = logging.getLogger(__name__)
 AREA = "리포트"
 DB_NOT_CONFIGURED = "DB 접속 설정(SUPABASE_URL, SUPABASE_SERVICE_KEY)이 없습니다"
 STOCK_LIST_UNREADABLE = "종목표 파일을 읽을 수 없습니다"
+PDF_STORE_NOT_CONFIGURED = "PDF 보관소 설정(STORAGE_REMOTE, STORAGE_S3_*)이 올바르지 않습니다"
 REPORT_NOT_FOUND = "기업 보고서를 찾을 수 없습니다."
 STOCK_NOT_FOUND = "종목을 찾을 수 없습니다."
 CODE_WIDTH = 6
@@ -176,10 +183,15 @@ class ReportsService:
                 'reports': [public_report(r, saved.get(r['id'])) for r in rows]}
 
     def pdf_path(self, rid: int) -> Path:
-        """``GET /api/reports/{rid}/pdf``: the in-scope report's PDF inside the storage folder."""
+        """``GET /api/reports/{rid}/pdf``: the in-scope report's PDF inside the storage folder
+        (from the remote PDF store first when it is on and the file is not here yet)."""
         row = self.report_row(rid)
+        settings.load_env()
         try:
-            return pdf.resolve_in_storage(settings.storage_base_dir(), row['file_path'])
+            return pdfstore.local_pdf(row['file_path'])
+        except pdfstore.StorageConfigError as exc:
+            logger.warning("PDF store settings: %s", exc)
+            raise settings.NotReady(AREA, PDF_STORE_NOT_CONFIGURED) from None
         except pdf.PDFNotFound as exc:
             raise HTTPException(404, exc.message) from None
 

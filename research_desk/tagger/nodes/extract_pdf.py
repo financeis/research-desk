@@ -8,6 +8,15 @@ only when it actually asks the AI with the picture.
 A picture bigger than the AI providers accept is drawn again at a lower dpi until it
 fits (``_render_fitting``); one that never fits is no picture. An oversized picture
 would be refused on every try and send the row back to pending again and again.
+
+Where the file is read from (``_locate``, in the worker thread): a stored path with a
+drive or a root (``C:\…``, ``/…``) is read where ``_resolve`` puts it, as before; a
+plain relative path — every collected row — goes through ``core.pdfstore.local_pdf``:
+inside STORAGE_BASE_DIR, downloaded first from the remote PDF store when that is on and
+the file is not here yet. ``PDFNotFound`` (outside the folder, not a ``.pdf``, missing
+here and in the store) is the same "no text" result as a missing file before, so the row
+goes to review. ``StorageUnavailable`` and ``StorageConfigError`` are not caught: the
+row's run fails and the orchestrator puts the row back to ``pending``.
 """
 from __future__ import annotations
 
@@ -16,7 +25,7 @@ import math
 from pathlib import Path
 from typing import Optional
 
-from research_desk.core import pdf, settings
+from research_desk.core import pdf, pdfstore, settings
 from research_desk.tagger.state import RowState
 
 # Heuristic keywords that indicate a research PDF's first page has the metadata
@@ -58,6 +67,17 @@ def _resolve(file_path: str) -> Path:
     if p.is_absolute():
         return p
     return settings.storage_base_dir() / p
+
+
+def _locate(file_path: str) -> Path:
+    """The local file to read for a stored ``file_path`` (see the module docstring).
+
+    Raises pdf.PDFNotFound, pdfstore.StorageUnavailable, pdfstore.StorageConfigError.
+    Blocking (it may download): call it in the worker thread.
+    """
+    if Path(file_path).anchor:
+        return _resolve(file_path)
+    return pdfstore.local_pdf(file_path)
 
 
 def _sync_extract(path: Path, max_pages: int = MAX_PAGES) -> dict:
@@ -146,8 +166,17 @@ def _sync_read(path: Path) -> dict:
     return out
 
 
+def _sync_read_stored(file_path: str) -> dict:
+    """``_sync_read`` of the stored path's file; a file that is not there reads as no text."""
+    try:
+        path = _locate(file_path)
+    except pdf.PDFNotFound:
+        return {"pdf_text": "", "pages_used": [], "pdf_unreadable": True, "page_images": []}
+    return _sync_read(path)
+
+
 async def extract_pdf(state: RowState) -> dict:
     """Read PDF first page; fall back up to 3 pages if metadata is sparse; with no text,
-    draw page 1. Runs in a worker thread so the event loop is not blocked."""
-    path = _resolve(state["file_path"])
-    return await asyncio.to_thread(_sync_read, path)
+    draw page 1. Finding the file (and downloading it) and reading it run in a worker thread
+    so the event loop is not blocked."""
+    return await asyncio.to_thread(_sync_read_stored, state["file_path"])

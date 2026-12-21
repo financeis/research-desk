@@ -12,7 +12,10 @@ comparisons, and the web server's busy-report marker.
    (``reused=True``). ``force`` skips only this reuse; the DB is still prepared here, so a
    missing DB setting stops the request before the AI as it does without ``force``;
 4. model key / codex CLI (``phase2_llm``) → ``NotReady("분석", …)``;
-5. PDF in the storage folder (404); the text of every page, read once (422 when the file
+5. PDF in the storage folder (404), through ``core.pdfstore.local_pdf`` in a worker thread
+   (downloaded first from the remote PDF store when that is on and the file is not here yet; a
+   wrong store setting → ``NotReady("분석", …)``, a store that cannot be reached → the web app's
+   general 503); the text of every page, read once (422 when the file
    cannot be opened or has no pages); one decision for the whole document
    (``logic.needs_page_images``):
    - text path (as before): page-marked text within the token cap (422 when empty), the
@@ -45,6 +48,7 @@ together. The Supabase REST client is prepared on first use (re-reading
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
 import weakref
 from contextlib import asynccontextmanager
@@ -54,7 +58,7 @@ from typing import Any, AsyncIterator, Iterable, Mapping, Optional
 
 from fastapi import HTTPException
 
-from research_desk.core import db, pdf
+from research_desk.core import db, pdf, pdfstore
 from research_desk.core import settings as core_settings
 from research_desk.core.llm import LLMClient, api_key_env, supports_images
 from research_desk.core.settings import NotReady
@@ -67,6 +71,8 @@ from .logic import (cap_image_confidence, is_empty_image_result, needs_page_imag
 from .pdf_text import build_pages_text
 from .settings import AnalysisSettings, load_settings, summary_version
 
+logger = logging.getLogger(__name__)
+
 AREA = "분석"
 
 IN_FLIGHT = "이 보고서는 분석 중입니다. 잠시 후 새로고침해 주세요."
@@ -75,6 +81,7 @@ NO_TEXT = "PDF에서 읽을 수 있는 텍스트가 없습니다."
 EMPTY_IMAGE_RESULT = "그림으로도 리포트 내용을 읽지 못했습니다."
 DB_NOT_CONFIGURED = "DB 접속 설정(SUPABASE_URL, SUPABASE_SERVICE_KEY)이 없습니다"
 CODEX_MISSING = "codex CLI를 찾을 수 없습니다. 설치 후 `codex login`으로 로그인하세요."
+PDF_STORE_NOT_CONFIGURED = "PDF 보관소 설정(STORAGE_REMOTE, STORAGE_S3_*)이 올바르지 않습니다"
 
 # The local web server is one process; at most this many AI calls at once.
 AI_CONCURRENCY = 2
@@ -248,10 +255,7 @@ async def _analyze(row: Mapping[str, Any], force: bool) -> tuple[dict[str, Any],
             return existing, True
     llm, model, timeout_s = phase2_llm()
     cfg = load_settings()
-    try:
-        path = pdf.resolve_in_storage(core_settings.storage_base_dir(), row['file_path'])
-    except pdf.PDFNotFound as e:
-        raise HTTPException(404, e.message) from None
+    path = await asyncio.to_thread(_local_pdf, row['file_path'])
     pages = await asyncio.to_thread(pdf.page_texts, path)
     if not pages:
         raise HTTPException(422, NO_TEXT)
@@ -269,6 +273,19 @@ async def _analyze(row: Mapping[str, Any], force: bool) -> tuple[dict[str, Any],
                    comparison_details=None)
     await asyncio.to_thread(_save_summary, payload)
     return payload, False
+
+
+def _local_pdf(file_path: str) -> Path:
+    """The report's PDF inside the storage folder (downloaded first from the remote PDF store when
+    that is on): 404 with the PDF text, NotReady for a wrong store setting. Blocking: run it in a
+    worker thread."""
+    try:
+        return pdfstore.local_pdf(file_path)
+    except pdfstore.StorageConfigError as exc:
+        logger.warning("PDF store settings: %s", exc)
+        raise NotReady(AREA, PDF_STORE_NOT_CONFIGURED) from None
+    except pdf.PDFNotFound as e:
+        raise HTTPException(404, e.message) from None
 
 
 @dataclass(frozen=True)

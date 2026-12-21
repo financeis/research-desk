@@ -1012,3 +1012,69 @@ def test_the_first_page_check_uses_the_taggers_picture_rule(tagger_env, tmp_path
     monkeypatch.setattr(extract_pdf, "_fit_scale", lambda png: 0.5)   # never fits the limits
     assert extract_pdf.render_page_images(storage / "ok.pdf") == []
     assert REAL_FIRST_PAGE_RENDERS("ok.pdf") is False
+
+
+
+# ── the remote PDF store (core.pdfstore) ─────────────────────────────────────
+
+def test_unreadable_with_a_wrong_pdf_store_setting_exits_4_before_the_db(env, table, processes, capsys):
+    env.setenv("STORAGE_REMOTE", "on")
+    code, out, err = requeue_cmd(capsys, "--unreadable")
+    assert (code, out) == (4, "")
+    assert one_line(err) == "PDF 보관소 설정 오류: STORAGE_REMOTE는 비워 두거나 s3여야 합니다"
+    assert table.events == [] and processes.calls == 0
+
+
+def test_the_pdf_store_check_is_only_for_unreadable(env, table, capsys):
+    env.setenv("STORAGE_REMOTE", "on")
+    code, out, err = requeue_cmd(capsys, "--krx-unmatched")
+    assert (code, err) == (0, "")
+
+
+def test_the_first_page_check_downloads_from_the_remote_store(tagger_env, tmp_path):
+    from research_desk.core.tests.fake_s3 import remote_store
+    storage = tmp_path / "reports"
+    tagger_env.setenv("STORAGE_BASE_DIR", str(storage))
+    bucket = remote_store(tagger_env)
+    make_pdf(tmp_path / "made.pdf")
+    bucket.store("pdf/2026/05/ok.pdf", (tmp_path / "made.pdf").read_bytes())
+
+    assert REAL_FIRST_PAGE_RENDERS("2026/05/ok.pdf") is True
+    assert (storage / "2026" / "05" / "ok.pdf").is_file()
+    assert REAL_FIRST_PAGE_RENDERS("2026/05/missing.pdf") is False     # not in the store either
+    assert REAL_FIRST_PAGE_RENDERS("../outside.pdf") is False
+
+
+def test_the_first_page_check_raises_store_problems_instead_of_saying_no_page(tagger_env, tmp_path):
+    from research_desk.core.pdfstore import StorageConfigError, StorageUnavailable
+    from research_desk.core.tests.fake_s3 import client_error, remote_store
+    tagger_env.setenv("STORAGE_BASE_DIR", str(tmp_path / "reports"))
+    bucket = remote_store(tagger_env)
+    bucket.errors["get_object"] = client_error("AccessDenied", 403, "GetObject")
+    with pytest.raises(StorageUnavailable):
+        REAL_FIRST_PAGE_RENDERS("2026/05/ok.pdf")
+    tagger_env.setenv("STORAGE_REMOTE", "on")
+    with pytest.raises(StorageConfigError):
+        REAL_FIRST_PAGE_RENDERS("2026/05/ok.pdf")
+
+
+@pytest.mark.parametrize("apply", [False, True], ids=["preview", "apply"])
+def test_a_pdf_store_that_cannot_be_reached_stops_unreadable_with_1(env, table, pages, backups, capsys,
+                                                                    monkeypatch, apply):
+    """Not "no page": nothing is counted as skipped, nothing is backed up or written."""
+    from research_desk.core.pdfstore import StorageUnavailable
+    table.rows = {1: make_row(1, tagging_status="review_needed", tagging_notes=UNREADABLE,
+                              publisher=None, publisher_type=None)}
+    before = {row_id: dict(row) for row_id, row in table.rows.items()}
+
+    def unreachable(file_path):
+        raise StorageUnavailable("PDF 보관소 요청이 실패했습니다: get_object (InternalError)")
+
+    monkeypatch.setattr(requeue, "first_page_renders", unreachable)
+    code, out, err = requeue_cmd(capsys, "--unreadable", *(["--apply"] if apply else []))
+    assert (code, out) == (1, "")
+    assert one_line(err) == ("tag requeue를 마치지 못했습니다: StorageUnavailable: "
+                             "PDF 보관소 요청이 실패했습니다: get_object (InternalError)")
+    assert table.rows == before
+    assert not backups.exists() or not list(backups.iterdir())
+    assert table.statements()[-1] == "close"

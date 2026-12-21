@@ -1248,3 +1248,61 @@ def test_db_preparation_reads_env_file_once(env_file, monkeypatch):
     analysis.summaries_for([2])
     analysis.save_comparison(2, 1, 'cross_publisher', None, None)
     assert made == [('https://from-env-file.test', 'k')]  # prepared once, then reused
+
+
+# ── the PDF through the remote PDF store (core.pdfstore) ─────────────────────
+
+PDF_STORE_REASON = 'PDF 보관소 설정(STORAGE_REMOTE, STORAGE_S3_*)이 올바르지 않습니다'
+
+
+async def test_a_pdf_only_in_the_remote_store_is_downloaded_off_the_event_loop(db, ai, storage, key,
+                                                                              monkeypatch, tmp_path):
+    from research_desk.core.tests.fake_s3 import remote_store
+    bucket = remote_store(monkeypatch)
+    made = tmp_path / 'made'
+    made.mkdir()
+    write_pdf(made, 'r.pdf', ['Target 85,000 OP 2026F 1,234'])
+    bucket.store('pdf/2026/r.pdf', (made / 'r.pdf').read_bytes())
+    loop_thread = threading.get_ident()
+    fetched_on = []
+    bucket.before_get = lambda key: fetched_on.append(threading.get_ident())
+
+    summary, reused = await analysis.analyze_report(row(21, file_path='2026/r.pdf'))
+
+    assert reused is False and summary['input_mode'] == 'text'
+    assert len(ai.calls) == 1
+    assert fetched_on and fetched_on[0] != loop_thread
+    assert (storage / '2026' / 'r.pdf').is_file()
+
+
+async def test_a_pdf_missing_in_the_remote_store_too_is_the_old_404(db, ai, storage, key, monkeypatch):
+    from research_desk.core.tests.fake_s3 import remote_store
+    remote_store(monkeypatch)
+    with pytest.raises(HTTPException) as exc:
+        await analysis.analyze_report(row(22, file_path='missing.pdf'))
+    assert (exc.value.status_code, exc.value.detail) == (
+        404, '로컬 PDF 파일이 없습니다. 수집 상태를 확인해 주세요.')
+    assert ai.calls == [] and db.writes() == []
+    assert not service._analyzing
+
+
+async def test_a_wrong_pdf_store_setting_is_not_ready_before_the_ai(db, ai, storage, key, monkeypatch):
+    write_pdf(storage, 'r.pdf', ['Target 85,000'])
+    monkeypatch.setenv('STORAGE_REMOTE', 'yes')
+    with pytest.raises(NotReady) as exc:
+        await analysis.analyze_report(row(23, file_path='r.pdf'))
+    assert str(exc.value) == f'분석 기능을 지금 쓸 수 없습니다: {PDF_STORE_REASON}'
+    assert ai.calls == [] and db.writes() == []
+    assert not service._analyzing
+
+
+async def test_a_pdf_store_that_cannot_be_reached_changes_nothing(db, ai, storage, key, monkeypatch):
+    from research_desk.core.pdfstore import StorageUnavailable
+    from research_desk.core.tests.fake_s3 import REMOTE_SECRETS, client_error, remote_store
+    bucket = remote_store(monkeypatch)
+    bucket.errors['get_object'] = client_error('InternalError', 500, 'GetObject')
+    with pytest.raises(StorageUnavailable) as exc:
+        await analysis.analyze_report(row(24, file_path='r.pdf'))
+    assert not [secret for secret in REMOTE_SECRETS if secret in str(exc.value)]
+    assert ai.calls == [] and db.writes() == []
+    assert not service._analyzing

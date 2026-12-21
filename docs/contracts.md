@@ -30,11 +30,11 @@
 → `{"stock": {"code", "name", "sector_major", "sector_minor"}, "reports": [리포트 공개 모양…]}`. 그 코드를 `stock_codes`에 담은 분석 대상 행 중 `published_at ≥ 2000-01-01`, `published_at` 내림차순 → `id` 내림차순. 오류: 종목표에 없는 종목 404 `종목을 찾을 수 없습니다.`
 
 ### `GET /api/reports/{rid}/pdf` (리포트)
-→ `application/pdf`. 오류: 분석 대상 행이 아님 404 `기업 보고서를 찾을 수 없습니다.` / 저장 폴더 밖이거나 PDF가 아님 404 `PDF를 찾을 수 없습니다.` / 파일 없음 404 `로컬 PDF 파일이 없습니다. 수집 상태를 확인해 주세요.`
+→ `application/pdf`. 오류: 분석 대상 행이 아님 404 `기업 보고서를 찾을 수 없습니다.` / 저장 폴더 밖이거나 PDF가 아님 404 `PDF를 찾을 수 없습니다.` / 파일 없음(원격 PDF 보관소가 켜져 있으면 보관소에도 없음) 404 `로컬 PDF 파일이 없습니다. 수집 상태를 확인해 주세요.` / 보관소 설정이 틀림 503 `리포트 기능을 지금 쓸 수 없습니다: PDF 보관소 설정(STORAGE_REMOTE, STORAGE_S3_*)이 올바르지 않습니다` / 보관소에 닿지 못함은 예기치 못한 오류 503. 보관소가 꺼져 있으면(기본) 보관소 쪽 두 오류는 나지 않는다.
 
 ### `POST /api/reports/{rid}/analyze` (리포트 → 분석)
 인자: `force`(참·거짓, 기본 거짓).
-→ 리포트 공개 모양 + `"analysis_reused": true|false`(재무 상세가 있는 저장 결과를 그대로 돌려줬으면 true). 오류: 404 `기업 보고서를 찾을 수 없습니다.` / 409 `이 보고서는 분석 중입니다. 잠시 후 새로고침해 주세요.` / 422 `금융 정보 분석은 단일종목 보고서를 선택해 주세요.` / PDF 404 두 문구(위와 같음) / 422 `PDF에서 읽을 수 있는 텍스트가 없습니다.`(파일을 못 엶·0쪽·글자 분석의 첫 쪽이 한도 초과, 그리고 그림 분석인데 모델이 그림을 받지 못하거나 한 쪽도 그리지 못함) / 422 `그림으로도 리포트 내용을 읽지 못했습니다.`(그림 분석의 답이 비었음, 아무것도 저장하지 않음) / 모델 키·codex CLI가 없으면 503 `분석 기능을 지금 쓸 수 없습니다: <키 이름>가 설정되지 않았습니다. .env에 추가 후 분석 다시 시도하세요.` 또는 `…: codex CLI를 찾을 수 없습니다. 설치 후 \`codex login\`으로 로그인하세요.` 호출 한 번은 최대 `PHASE2_PER_REPORT_TIMEOUT_S`(180초)에 일시 오류 재시도 1회가 더해질 수 있다. 그림 분석(글자가 사실상 없는 PDF)은 호출 한 번 최대 `PHASE2_IMAGE_TIMEOUT_S`(360초)이고 시간 초과는 다시 시도하지 않는다(일반 503). 다른 일시 오류는 1회 더.
+→ 리포트 공개 모양 + `"analysis_reused": true|false`(재무 상세가 있는 저장 결과를 그대로 돌려줬으면 true). 오류: 404 `기업 보고서를 찾을 수 없습니다.` / 409 `이 보고서는 분석 중입니다. 잠시 후 새로고침해 주세요.` / 422 `금융 정보 분석은 단일종목 보고서를 선택해 주세요.` / PDF 404 두 문구(위와 같음) / 원격 PDF 보관소 설정이 틀림 503 `분석 기능을 지금 쓸 수 없습니다: PDF 보관소 설정(STORAGE_REMOTE, STORAGE_S3_*)이 올바르지 않습니다`(보관소에 닿지 못함은 예기치 못한 오류 503, 둘 다 아무것도 저장하지 않음) / 422 `PDF에서 읽을 수 있는 텍스트가 없습니다.`(파일을 못 엶·0쪽·글자 분석의 첫 쪽이 한도 초과, 그리고 그림 분석인데 모델이 그림을 받지 못하거나 한 쪽도 그리지 못함) / 422 `그림으로도 리포트 내용을 읽지 못했습니다.`(그림 분석의 답이 비었음, 아무것도 저장하지 않음) / 모델 키·codex CLI가 없으면 503 `분석 기능을 지금 쓸 수 없습니다: <키 이름>가 설정되지 않았습니다. .env에 추가 후 분석 다시 시도하세요.` 또는 `…: codex CLI를 찾을 수 없습니다. 설치 후 \`codex login\`으로 로그인하세요.` 호출 한 번은 최대 `PHASE2_PER_REPORT_TIMEOUT_S`(180초)에 일시 오류 재시도 1회가 더해질 수 있다. 그림 분석(글자가 사실상 없는 PDF)은 호출 한 번 최대 `PHASE2_IMAGE_TIMEOUT_S`(360초)이고 시간 초과는 다시 시도하지 않는다(일반 503). 다른 일시 오류는 1회 더.
 - `force`(질의 값, 기본 거짓): 참이면 저장 결과 재사용을 건너뛰고 새로 분석한다(다시 분석). 이때 `analysis_reused`는 늘 `false`다. 참·거짓이 아닌 값은 FastAPI 422. 나머지 순서·오류는 같고, 실패하면 기존 결과는 그대로다.
 - 409는 같은 리포트를 분석·지우는 중이거나 그 리포트가 낀 비교 해석문을 만드는 중일 때다.
 - 새 결과가 저장되면 이 리포트를 앞 문서로 삼은 다른 리포트의 비교 해석문이 비워진다.
@@ -70,7 +70,7 @@
 → `{"remaining": 남은 대기 수, "report": 다음 행 또는 null}`. `report`는 `review_needed` 행 중 `skipped`의 id를 뺀 것에서 `tagged_at`이 가장 오래된 행이다. `remaining`은 `skipped`와 상관없이 `review_needed` 행 전체의 정확한 개수다. `report`는 그 행의 모든 열에서 `file_path`만 빼고 `"pdf_url": "/api/review/{id}/pdf"`를 붙인 것이다(`file_hash_sha256` 등 나머지 열은 그대로 나간다).
 
 ### `GET /api/review/{rid}/pdf` (검토)
-→ `application/pdf`. 오류: 행 없음 404 `검토할 보고서가 없습니다.` / PDF 경로 오류는 리포트 PDF와 같은 두 문구.
+→ `application/pdf`. 오류: 행 없음 404 `검토할 보고서가 없습니다.` / PDF 경로 오류는 리포트 PDF와 같은 두 문구 / 원격 PDF 보관소 설정이 틀림 503 `검토 기능을 지금 쓸 수 없습니다: PDF 보관소 설정(STORAGE_REMOTE, STORAGE_S3_*)이 올바르지 않습니다` / 보관소에 닿지 못함은 예기치 못한 오류 503.
 
 ### `GET /api/review/{rid}/preview` (검토)
 → `{"page_count": 쪽 수, "preview_pages": min(3, page_count)}`. 오류는 위 PDF와 같다.
@@ -174,7 +174,7 @@
 | 명령 | 인자 | 출력 | 종료 코드 |
 |---|---|---|---|
 | `collect` | `--cutoff-days N` 또는 `--backfill-days N`(같이 못 씀), `--dry-run`, `-v/--verbose` | 로그. 설정 누락 시 stderr `Config error: Missing required env var: <이름>` | 0 성공 / 1 전체 실패 / 2 일부 실패 |
-| `tag run` | `--batch-size N`, `--model M`, `--dry-run`, `--row-ids 1,2,3`, `--max-concurrent-llm N`, `--worker-id W` | stdout에 배치 JSON 보고(아래 "분류 배치 보고", `worker_id` 포함) | 0 / 4 준비 문제 / 1 |
+| `tag run` | `--batch-size N`, `--model M`, `--dry-run`, `--row-ids 1,2,3`, `--max-concurrent-llm N`, `--worker-id W` | stdout에 배치 JSON 보고(아래 "분류 배치 보고", `worker_id` 포함). 원격 PDF 보관소에 닿지 못한 행은 `unhandled_errors`로 세고 `pending`으로 되돌린다(종료 코드는 0) | 0 / 4 준비 문제 / 1 |
 | `tag inspect` | 없음 | `{"pending", "processing", "auto", "review_needed", "verified", "oos_total", "last_24h"}` | 0 / 4 / 1 |
 | `tag escalate` | `--since ISO시각`(필수), `--model M`, `--max-concurrent-llm N` | 대상 없음 `{"escalated": 0, "since": "<받은 값>"}`, 있으면 run과 같은 보고(`worker_id` 키 없음) | 0 / 4 / 1 |
 | `tag reset-worker` | `--worker-id W`(필수) | `{"worker_id", "reset_count", "ids"}` | 0 / 4 / 1 |
@@ -217,6 +217,7 @@
 - codex CLI 없음: `codex CLI not found for model <모델>`
 - 종목표 파일 없음·못 읽음·머리줄 틀림: `종목표 파일을 읽을 수 없습니다: <이유>`
 - 종목표 지문 불일치·버전 정보 없음: `종목표 파일 내용이 버전 정보와 다릅니다. 종목표를 바꿨다면 python -m research_desk stocks set-version --as-of <자료 기준일, YYYY-MM-DD>를 실행한 뒤 다시 시작하세요.`
+- 원격 PDF 보관소 설정이 틀림(`STORAGE_REMOTE`가 비어 있지도 `s3`도 아님, 켰는데 필요한 값이 없음, 주소·버킷·지역·앞머리 형식이 틀림): `PDF 보관소 설정 오류: <이유>` — 이유에는 변수 이름만 들어가고 값은 들어가지 않는다(예: `STORAGE_S3_BUCKET 값이 없습니다(STORAGE_REMOTE=s3이면 필요합니다)`, `STORAGE_REMOTE는 비워 두거나 s3여야 합니다`). 보관소에 접속해 보지는 않는다.
 
 **`prices update`의 stderr 문구.**
 - 준비 문제(4, 이 순서로 확인하고 KIS·DB를 부르지 않는다): `주가 갱신을 시작하지 않았습니다. 이유: <이유>`. 이유는 `DB 접속 설정(SUPABASE_URL, SUPABASE_SERVICE_KEY)이 없습니다` → `KIS 접속 설정(KIS_APP_KEY, KIS_APP_SECRET)이 없습니다` → `종목표 파일을 읽을 수 없습니다 (<원인>)`. 종목표 버전 불일치는 보지 않는다.
@@ -245,6 +246,7 @@
 - `SUPABASE_DB_URL is required` (4)
 - 발행처 사전을 못 읽음·사전 규칙 위반: `발행처 사전을 읽을 수 없습니다: <이유>` (4)
 - `--unreadable`인데 분류 모델(`LLM_MODEL_DEFAULT`)이 그림을 못 받음: `지금 분류 모델 <모델>은(는) 그림을 받지 못해 --unreadable 행을 되돌려도 다시 못 읽음이 됩니다. LLM_MODEL_DEFAULT를 그림을 받는 모델로 바꾼 뒤 다시 실행하세요.` (4)
+- `--unreadable`인데 원격 PDF 보관소 설정이 틀림: `PDF 보관소 설정 오류: <이유>` (4, `tag run`과 같은 문구). 1쪽 확인 중 보관소에 닿지 못하면 DB에 닿은 뒤라 `tag requeue를 마치지 못했습니다: StorageUnavailable: <이유>` (1, 아무것도 바꾸지 않음)
 - `--apply`인데 프로세스 목록을 못 읽음: `프로세스 목록을 읽을 수 없어 실행 중인 작업을 확인하지 못했습니다. 아무것도 바꾸지 않았습니다: <이유>` (4)
 - `--apply`인데 이 PC에서 작업이 돌고 있음: `실행 중인 작업이 있어 아무것도 바꾸지 않았습니다. 다음을 끈 뒤 다시 실행하세요: <작업> PID <번호>` (1 — 그 작업이 끝나거나 꺼지면 풀리는 상태) — 작업 이름은 `백필(run-batches.ps1 또는 research_desk tag run)`, `재처리(research_desk tag escalate)`, `수집(research_desk collect)`, `웹앱(research_desk web)`이고, 여럿이면 ` / `로 잇는다.
 

@@ -565,3 +565,42 @@ def test_reset_worker_reports_the_reverted_ids(env, backend, capsys):
     assert backend.calls == [
         ("from_env", 10), ("fetch", RESET_WORKER_SQL, ["host-1-ab12"]), ("close",),
     ]
+
+
+
+# ── the remote PDF store settings: checked with the others, before any DB call ─
+
+PDF_STORE_UNKNOWN = "PDF 보관소 설정 오류: STORAGE_REMOTE는 비워 두거나 s3여야 합니다"
+
+
+@pytest.mark.parametrize("argv", TAGGING.values(), ids=TAGGING)
+def test_a_wrong_pdf_store_setting_exits_4(env, backend, capsys, argv):
+    env.setenv("STORAGE_REMOTE", "minio")
+    assert main(argv) == 4
+    not_ready(capsys, backend, PDF_STORE_UNKNOWN)
+
+
+@pytest.mark.parametrize("name", ["STORAGE_S3_ENDPOINT", "STORAGE_S3_BUCKET", "STORAGE_S3_ACCESS_KEY_ID",
+                                  "STORAGE_S3_SECRET_ACCESS_KEY"])
+def test_a_missing_pdf_store_value_exits_4_naming_it_and_no_secret(env, backend, capsys, monkeypatch,
+                                                                   name):
+    from research_desk.core.tests.fake_s3 import remote_store
+    remote_store(monkeypatch, **{name: None})   # the exact line below holds no value
+    assert main(TAGGING["run"]) == 4
+    not_ready(capsys, backend,
+              f"PDF 보관소 설정 오류: {name} 값이 없습니다(STORAGE_REMOTE=s3이면 필요합니다)")
+
+
+def test_a_complete_pdf_store_setting_lets_the_batch_start(env, backend, monkeypatch):
+    from research_desk.core.tests.fake_s3 import remote_store
+    bucket = remote_store(monkeypatch)
+    assert main(TAGGING["run"]) == 0
+    assert backend.run_kwargs is not None
+    assert bucket.calls == []          # the check reads settings only; no call to the store
+
+
+@pytest.mark.parametrize("argv", QUEUE_ONLY.values(), ids=QUEUE_ONLY)
+def test_inspect_and_reset_worker_do_not_check_the_pdf_store(tagger_env, backend, argv):
+    tagger_env.setenv("SUPABASE_DB_URL", "postgresql://tester@127.0.0.1:1/never")
+    tagger_env.setenv("STORAGE_REMOTE", "minio")
+    assert main(argv) == 0

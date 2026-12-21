@@ -26,7 +26,7 @@
   - 응답은 `{"remaining", "report"}`이고, 대기 행이 없으면 `"report": null`. `skipped`에 숫자가 아닌 값이 있으면 읽기 전에 422.
 - PDF·미리보기·쪽 그림
   - 행은 id로 읽고 상태를 보지 않는다. 행이 없으면 404 `검토할 보고서가 없습니다.`
-  - 파일은 `STORAGE_BASE_DIR`(기본 `./reports`) 안의 `.pdf`만 낸다. 밖이거나 PDF가 아니면 404 `PDF를 찾을 수 없습니다.`, 파일이 없으면 404 `로컬 PDF 파일이 없습니다. 수집 상태를 확인해 주세요.`(리포트 PDF와 같은 문구).
+  - 파일은 `core.pdfstore.local_pdf`로 찾는다: `STORAGE_BASE_DIR`(기본 `./reports`) 안의 `.pdf`만 내고, 원격 보관소가 켜져 있고 폴더에 없으면 먼저 받아 와 폴더에 둔다. 밖이거나 PDF가 아니면 404 `PDF를 찾을 수 없습니다.`, 폴더에도 보관소에도 없으면 404 `로컬 PDF 파일이 없습니다. 수집 상태를 확인해 주세요.`(리포트 PDF와 같은 문구). 보관소 설정이 틀리면 503 `검토 기능을 지금 쓸 수 없습니다: PDF 보관소 설정(STORAGE_REMOTE, STORAGE_S3_*)이 올바르지 않습니다`(자세한 이유는 로컬 경고 로그에만), 보관소에 닿지 못하면 웹 조립부의 일반 503이다.
   - 미리보기는 `{"page_count", "preview_pages": min(3, page_count)}`.
   - 쪽 그림은 1~3쪽만, 120dpi PNG, `Cache-Control: private, max-age=300`. 1~3 밖은 아무것도 읽기 전에 404 `미리보기는 첫 3페이지까지 제공됩니다.`, PDF에 없는 쪽은 404 `페이지가 없습니다.`
 - 처리(`POST /api/review/{rid}/action`, 본문 `{"action": "verify"|"oos"|"retag", "reason"}`)
@@ -54,7 +54,7 @@
 ## 이 칸의 방식
 
 - `service.py`의 `ReviewService`가 대기열·PDF·처리·되돌리기와 준비를 맡는다. 되돌리기 기록과 잠금이 서비스 객체에 있으므로 모든 요청이 `get_service()`의 프로세스 전역 서비스 하나를 쓴다. 웹 서버를 여러 프로세스로 띄우면 다른 프로세스에서는 토큰이 없는 것이 된다.
-- 준비: 처음 DB를 쓸 때 `settings.load_env()` → `SUPABASE_URL`·`SUPABASE_SERVICE_KEY` → `core.db.supabase_client`. 성공하면 클라이언트 하나를 계속 쓰고, 실패하면 다음 호출에서 다시 준비한다. PDF 폴더는 요청마다 `settings.storage_base_dir()`로 읽는다.
+- 준비: 처음 DB를 쓸 때 `settings.load_env()` → `SUPABASE_URL`·`SUPABASE_SERVICE_KEY` → `core.db.supabase_client`. 성공하면 클라이언트 하나를 계속 쓰고, 실패하면 다음 호출에서 다시 준비한다. PDF 주소는 요청마다 `settings.load_env()` 뒤 `core.pdfstore.local_pdf`를 부르고, 그 함수가 PDF 폴더와 원격 보관소 설정을 그때 읽는다.
 - `store.py`의 `ReviewStore`는 Supabase REST로 네 가지만 한다: 대기 수, 다음 대기 행, id로 한 행, `update_if(rid, values, expected)`. `update_if`는 `id`로 고른 뒤 `expected`의 열을 주어진 순서대로 `eq`(None이면 `is_('null')`)로 걸고, 쓴 행을 돌려받는다(supabase-py 기본 `return=representation`). 빈 목록이면 행이 바뀌었거나 없어서 아무것도 쓰지 않은 것이다.
 - `rules.py`는 DB 없이 쓸 값만 만든다(제외는 `oos_row_shape`, 재분류는 `pending_reset_shape`를 부른다). 호출마다 새 목록을 돌려줘 호출끼리 목록을 나눠 갖지 않는다.
 - 핸들러는 `def`로 둔다. 서비스가 동기 DB 호출과 `threading.Lock`을 쓰므로 FastAPI 스레드에서 돌아야 한다.
@@ -69,5 +69,5 @@
   - `db`: DB 설정을 넣고 `FakeSupabase`를 건넨다. 건넨 (url, key)를 `made`에 남겨 클라이언트를 한 번만 만드는지 본다. `memory`: 옮겨 온 테스트용 단순 가짜 `MemoryDB`. `storage`: 임시 PDF 폴더를 `STORAGE_BASE_DIR`로 준다.
 - `tests/fakes.py`의 `FakeSupabase`는 PostgREST처럼 동작한다. NULL은 `eq`·`in`과 그 부정을 모두 통과하지 못하고 `is_('null')`만 통과한다. 오름차순 정렬에서 NULL은 맨 뒤, `count='exact'`는 `limit`과 상관없이 센다, `update`는 쓴 행을 돌려준다. `before_write`에 넣은 함수는 다음 쓰기 직전에 한 번 돌아, 읽기와 쓰기 사이에 다른 작업자가 행을 바꾼 상황을 만든다. `waiting(rid)`는 수집기·분류기가 남기는 모든 열을 갖춘 `review_needed` 행이다.
 - PDF는 `pymupdf`로 임시 폴더에 만든다(테스트는 `R9 외부 도구`에서 빠진다). 쪽 그림은 `Matrix(120/72)`로 그린 PNG와 바이트까지 같아야 한다.
-- 꼭 지킬 검증: 처리별로 쓰는 값이 고정값과 정확히 같음(제외 = `verified` + `oos_row_shape`), 조건부 쓰기의 필터와 그 순서, 404·409·422 문구, 422·쪽 범위 404·모르는 토큰 409는 DB를 읽기 전, 22열 스냅샷과 4열 비교 후 쓰기, 토큰은 한 번만·거절되면 남음·최대 100개·오래된 것부터 버림, 한 번에 하나, `invalidate()`는 성공 뒤에만, 준비 실패 503 문구·다음 요청 회복·`.env`에 더한 값 반영, 응답에 경로·키 없음, 사유 `Literal` = `OOS_REASONS`, `/openapi.json` 항목.
+- 꼭 지킬 검증: 처리별로 쓰는 값이 고정값과 정확히 같음(제외 = `verified` + `oos_row_shape`), 조건부 쓰기의 필터와 그 순서, 404·409·422 문구, 422·쪽 범위 404·모르는 토큰 409는 DB를 읽기 전, 22열 스냅샷과 4열 비교 후 쓰기, 토큰은 한 번만·거절되면 남음·최대 100개·오래된 것부터 버림, 한 번에 하나, `invalidate()`는 성공 뒤에만, 준비 실패 503 문구·다음 요청 회복·`.env`에 더한 값 반영, 원격 보관소에만 있는 PDF를 한 번 받아 PDF·미리보기·쪽 그림에 씀·보관소에도 없음 404·보관소 설정 틀림 503, 응답에 경로·키 없음, 사유 `Literal` = `OOS_REASONS`, `/openapi.json` 항목.
 - 프로세스 전역 서비스로 시험할 때는 `window` fixture(`_service = None`)로 시작한다.

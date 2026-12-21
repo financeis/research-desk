@@ -6,7 +6,10 @@ classifies them again under today's rules. Nothing here calls an AI.
 Criteria (one or more; each is an option of the command and a key of its report):
 
 - ``unreadable``: ``review_needed``, note starting ``first_page_unreadable``, and page 1 of the PDF
-  renders to an image now (rows whose page does not render are counted in ``skipped``);
+  renders to an image now (rows whose page does not render are counted in ``skipped``). The PDF
+  is found like the tagger finds it (``core.pdfstore.local_pdf``: downloaded first from the
+  remote PDF store when that is on); a wrong store setting is "not ready" (4) before the DB, a
+  store that cannot be reached stops the command (1) — neither counts as "does not render";
 - ``publisher_not_in_dictionary``: publisher set but not a canonical name of the dictionary;
 - ``publisher_filename_mismatch``: the filename tag points to a publisher and the stored publisher
   differs (null included); not when the note has ``publisher_suspect`` (already checked under
@@ -46,7 +49,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
-from research_desk.core import llm, pdf, settings
+from research_desk.core import llm, pdfstore
 from research_desk.domain.reports import pending_reset_shape
 from research_desk.tagger import sql, vocabulary
 from research_desk.tagger.vocabulary import PublisherDictionary, PublisherDictionaryError, filename_tag
@@ -227,11 +230,17 @@ def prepare(criteria: Sequence[str], *, apply: bool, model: str) -> PublisherDic
     """The checks after SUPABASE_DB_URL and before the DB; the publisher dictionary to use.
 
     The dictionary must load; with ``unreadable`` the tagging model ``model`` must take images
-    (otherwise the rows would come back unreadable); with ``apply`` no job may be running.
+    (otherwise the rows would come back unreadable) and the remote PDF store settings must be
+    right (``pdfstore.remote_settings``; the PDFs are read); with ``apply`` no job may be running.
     """
     dictionary = load_publisher_dictionary()
     if "unreadable" in criteria and not llm.supports_images(model):
         raise RequeueNotReady(MODEL_TAKES_NO_IMAGES.format(model=model))
+    if "unreadable" in criteria:
+        try:
+            pdfstore.remote_settings()
+        except pdfstore.StorageConfigError as exc:
+            raise RequeueNotReady(str(exc)) from None
     if apply:
         try:
             processes = list_processes()
@@ -248,15 +257,20 @@ def first_page_renders(file_path: Optional[str]) -> bool:
 
     Uses the tagger's own picture rule (``extract_pdf.render_page_images``: drawn at the
     tagger's dpi, smaller when over the AI limits), so a row picked here is one the
-    tagger will really read from a picture. Any failure — no path, outside the storage
-    folder, missing, broken, no page, too big at every tried dpi — is False.
+    tagger will really read from a picture. The file is found through
+    ``core.pdfstore.local_pdf`` (downloaded first when the remote PDF store is on). No path,
+    outside the storage folder, missing (here and in the store), broken, no page, too big at
+    every tried dpi — False. A wrong store setting (``StorageConfigError``) or a store that
+    cannot be reached (``StorageUnavailable``) is raised: it says nothing about the page.
     """
     if not file_path:
         return False
     from research_desk.tagger.nodes import extract_pdf
     try:
-        path = pdf.resolve_in_storage(settings.storage_base_dir(), file_path)
-    except Exception:
+        path = pdfstore.local_pdf(file_path)
+    except (pdfstore.StorageConfigError, pdfstore.StorageUnavailable):
+        raise
+    except Exception:   # PDFNotFound, or a path the file system refuses: as before
         return False
     return bool(extract_pdf.render_page_images(path))
 

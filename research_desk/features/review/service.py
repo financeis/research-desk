@@ -10,8 +10,11 @@ to the browser with every column but ``file_path``, plus ``pdf_url`` (``/api/rev
 ``file_hash`` column, which does not exist, so only file_path was ever left out.
 
 The PDF, the preview and the pages. The row is read by id, whatever its status; its file must be a
-``.pdf`` inside the storage folder (``core.pdf.resolve_in_storage`` under ``STORAGE_BASE_DIR``,
-the same 404 texts as the report PDF). The preview counts the pages and offers at most the first
+``.pdf`` inside the storage folder (``core.pdfstore.local_pdf`` after ``load_env()``: the rule of
+``core.pdf.resolve_in_storage`` under ``STORAGE_BASE_DIR``, the same 404 texts as the report PDF;
+with the remote PDF store on, a file not here yet is downloaded first). A wrong remote store
+setting is ``NotReady("검토", "PDF 보관소 설정(STORAGE_REMOTE, STORAGE_S3_*)이 올바르지 않습니다")``
+(the cause in the local log); a store that cannot be reached is the web app's general 503. The preview counts the pages and offers at most the first
 3; a page image is a 120 dpi PNG of page 1–3 (``core.pdf.render_page_png``). A page outside 1–3 is
 refused before anything is read.
 
@@ -47,6 +50,7 @@ page range and the undo token.
 """
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from threading import Lock
 from typing import Any, Iterable, Optional
@@ -54,7 +58,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
-from research_desk.core import db, pdf, settings
+from research_desk.core import db, pdf, pdfstore, settings
 from research_desk.features import coverage
 
 from .rules import (
@@ -65,8 +69,11 @@ from .rules import (
 )
 from .store import REVIEW_NEEDED, ReviewStore
 
+logger = logging.getLogger(__name__)
+
 AREA = "검토"
 DB_NOT_CONFIGURED = "DB 접속 설정(SUPABASE_URL, SUPABASE_SERVICE_KEY)이 없습니다"
+PDF_STORE_NOT_CONFIGURED = "PDF 보관소 설정(STORAGE_REMOTE, STORAGE_S3_*)이 올바르지 않습니다"
 
 ROW_NOT_FOUND = '검토할 보고서가 없습니다.'
 NOT_IN_QUEUE = '다른 작업에서 처리한 보고서입니다. 목록을 새로고침해 주세요.'
@@ -133,10 +140,15 @@ class ReviewService:
     # ── the PDF ──────────────────────────────────────────────────────────────
 
     def pdf_path(self, rid: int) -> Path:
-        """``GET /api/review/{rid}/pdf``: the row's PDF inside the storage folder."""
+        """``GET /api/review/{rid}/pdf``: the row's PDF inside the storage folder (from the
+        remote PDF store first when it is on and the file is not here yet)."""
         row = self.row(rid)
+        settings.load_env()
         try:
-            return pdf.resolve_in_storage(settings.storage_base_dir(), row['file_path'])
+            return pdfstore.local_pdf(row['file_path'])
+        except pdfstore.StorageConfigError as exc:
+            logger.warning("PDF store settings: %s", exc)
+            raise settings.NotReady(AREA, PDF_STORE_NOT_CONFIGURED) from None
         except pdf.PDFNotFound as exc:
             raise HTTPException(404, exc.message) from None
 

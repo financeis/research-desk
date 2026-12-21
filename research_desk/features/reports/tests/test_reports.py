@@ -1129,3 +1129,56 @@ def test_the_list_attaches_active_summaries_read_100_ids_at_a_time(real_analysis
     assert by_id[7] is None   # another summary version is not shown
     assert sum(summary is not None for summary in by_id.values()) == 2
     assert [len(q.filter_values('in', 'report_id')[0]) for q in db.queries('report_summaries')] == [100, 50]
+
+
+# ── the PDF through the remote PDF store (core.pdfstore) ─────────────────────
+
+PDF_STORE_NOT_READY = {'detail': '리포트 기능을 지금 쓸 수 없습니다: '
+                                 'PDF 보관소 설정(STORAGE_REMOTE, STORAGE_S3_*)이 올바르지 않습니다'}
+
+
+def test_a_pdf_only_in_the_remote_store_is_downloaded_once_and_served(client, db, storage, monkeypatch):
+    from research_desk.core.tests.fake_s3 import remote_store
+    bucket = remote_store(monkeypatch)
+    bucket.store('pdf/2026/7.pdf', b'%PDF-1.4 from the bucket')
+    db.tables['reports'] = [tagged(7)]
+
+    first = client.get('/api/reports/7/pdf')
+    second = client.get('/api/reports/7/pdf')
+
+    assert first.status_code == 200 and first.headers['content-type'] == 'application/pdf'
+    assert first.content == second.content == b'%PDF-1.4 from the bucket'
+    assert (storage / '2026' / '7.pdf').read_bytes() == b'%PDF-1.4 from the bucket'   # the cache
+    assert bucket.count('get_object') == 1
+
+
+def test_a_pdf_missing_in_the_remote_store_too_is_the_old_404(client, db, storage, monkeypatch):
+    from research_desk.core.tests.fake_s3 import remote_store
+    remote_store(monkeypatch)
+    db.tables['reports'] = [tagged(7), tagged(8, file_path='../outside.pdf')]
+    assert client.get('/api/reports/7/pdf').json() == {'detail': FILE_MISSING}
+    assert client.get('/api/reports/8/pdf').json() == {'detail': NOT_IN_STORAGE}
+
+
+def test_a_wrong_pdf_store_setting_is_not_ready_even_for_a_local_file(client, db, storage, monkeypatch,
+                                                                      caplog):
+    write_pdf(storage, '2026/7.pdf')
+    db.tables['reports'] = [tagged(7)]
+    monkeypatch.setenv('STORAGE_REMOTE', 'r2')
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        response = client.get('/api/reports/7/pdf')
+    assert response.status_code == 503
+    assert response.json() == PDF_STORE_NOT_READY
+    assert 'STORAGE_REMOTE' in caplog.text
+
+
+def test_a_pdf_store_that_cannot_be_reached_raises_without_secrets(service, db, storage, monkeypatch):
+    from research_desk.core.pdfstore import StorageUnavailable
+    from research_desk.core.tests.fake_s3 import REMOTE_SECRETS, client_error, remote_store
+    bucket = remote_store(monkeypatch)
+    bucket.errors['get_object'] = client_error('AccessDenied', 403, 'GetObject')
+    db.tables['reports'] = [tagged(7)]
+    with pytest.raises(StorageUnavailable) as exc:   # the web app answers its general 503
+        service.pdf_path(7)
+    assert not [secret for secret in REMOTE_SECRETS if secret in str(exc.value)]
+    assert not (storage / '2026' / '7.pdf').exists()

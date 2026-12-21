@@ -11,11 +11,14 @@ Start-up checks, all before the DB pool opens (spec §5, §7, §8):
   LLM_MODEL_DEFAULT / LLM_MODEL_ESCALATION; a ``codex:`` model needs the codex
   CLI instead of a key), SUPABASE_DB_URL, then the stock list (KRX_CSV_PATH):
   it must load and match its version file. Tagged rows record that file's
-  version as ``taxonomy_version``. ``--dry-run`` checks the same.
+  version as ``taxonomy_version``. Then the remote PDF store settings
+  (``core.pdfstore.remote_settings``: unset ``STORAGE_REMOTE`` is fine; a wrong
+  value prints ``PDF 보관소 설정 오류: …``). ``--dry-run`` checks the same.
 - inspect / reset-worker: SUPABASE_DB_URL only.
 - requeue (``tagger/requeue.py``): no criterion is a usage error (2) before anything;
   then SUPABASE_DB_URL, the publisher dictionary, with ``--unreadable`` whether the
-  tagging model (``tag run``'s) takes images (all 4 when they fail), with ``--apply`` that no
+  tagging model (``tag run``'s) takes images and the remote PDF store settings (all 4 when
+  they fail), with ``--apply`` that no
   backfill / escalate / collect / web app is running on this PC (a running job: 1, a state that
   clears once it ends; a process list that cannot be read: 4).
 """
@@ -31,7 +34,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
 
-from research_desk.core import db, llm, settings
+from research_desk.core import db, llm, pdfstore, settings
 from research_desk.domain.stocks import StockList, StockListError
 from research_desk.tagger import settings as tagger_settings
 from research_desk.tagger.sql import ESCALATION_PICK_SQL, INSPECT_SUMMARY_SQL, RESET_WORKER_SQL
@@ -108,11 +111,20 @@ def _load_stock_list() -> tuple[StockList, str]:
     return krx, check.version
 
 
+def _check_pdf_store() -> None:
+    """The remote PDF store settings: right, or unset (local only)."""
+    try:
+        pdfstore.remote_settings()
+    except pdfstore.StorageConfigError as exc:   # "PDF 보관소 설정 오류: …"
+        raise NotReadyToRun(str(exc)) from None
+
+
 def _prepare_tagging(model: str, max_concurrent_flag: Optional[int]) -> _Tagging:
     """run / escalate start-up checks, then the settings the batch uses."""
     _check_model_access(model)
     _require("SUPABASE_DB_URL")
     krx, taxonomy_version = _load_stock_list()
+    _check_pdf_store()
     # Read even when a flag overrides it (as before): a malformed value fails.
     max_concurrent_setting = tagger_settings.max_concurrent_llm()
     return _Tagging(

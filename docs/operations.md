@@ -231,7 +231,13 @@ python -m research_desk peers inspect
 | `LOG_LEVEL` | collect | INFO | `-v`면 DEBUG |
 | `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` | collect·prices update·flows update·peers build·peers inspect(필수, 없으면 `prices`·`flows`·`peers`는 4), 웹의 DB 기능 | — | 없으면 웹의 리포트·커버리지·검토·비교·유사 기업·수급·상태 줄이 사용 불가 |
 | `SUPABASE_DB_URL` | 모든 `tag` 명령 | 필수 | Postgres 직접 연결 주소. 없으면 `SUPABASE_DB_URL is required`, 4 |
-| `STORAGE_BASE_DIR` | collect, tag, web | `./reports` | PDF 저장 폴더. 세 단계가 같은 값을 써야 한다 |
+| `STORAGE_BASE_DIR` | collect, tag, web | `./reports` | PDF 저장 폴더. 세 단계가 같은 값을 써야 한다. 원격 PDF 보관소를 켜면 보관소의 캐시(받아 온 파일을 두는 곳)가 된다 |
+| `STORAGE_REMOTE` | tag run/escalate, tag requeue --unreadable, 웹의 PDF·분석 | 비어 있음(꺼짐) | `s3`이면 원격 PDF 보관소를 쓴다(대소문자 무관). 비어 있으면 저장 폴더만 본다(예전과 같음). 그 밖의 값이면 `tag`는 `PDF 보관소 설정 오류: …`로 4, 웹의 PDF·분석은 503 `… 기능을 지금 쓸 수 없습니다: PDF 보관소 설정(STORAGE_REMOTE, STORAGE_S3_*)이 올바르지 않습니다` |
+| `STORAGE_S3_ENDPOINT` | `STORAGE_REMOTE=s3`일 때 | 켜면 필수 | 보관소 주소. R2는 `https://<계정 ID>.r2.cloudflarestorage.com`. `https://`만 받는다(시험용 `http://127.0.0.1`·`http://localhost`만 예외). 경로·질의를 붙이지 않는다 |
+| `STORAGE_S3_BUCKET` | `STORAGE_REMOTE=s3`일 때 | 켜면 필수 | 버킷 이름(소문자·숫자·`.`·`-`, 3~63자) |
+| `STORAGE_S3_ACCESS_KEY_ID`, `STORAGE_S3_SECRET_ACCESS_KEY` | `STORAGE_REMOTE=s3`일 때 | 켜면 필수 | 보관소 API 토큰의 접근 키 ID·비밀 키. 오류 문장·로그에 나오지 않는다(docs/security.md) |
+| `STORAGE_S3_REGION` | `STORAGE_REMOTE=s3`일 때 | `auto` | 서명에 쓰는 지역 이름. R2는 `auto` |
+| `STORAGE_S3_PREFIX` | `STORAGE_REMOTE=s3`일 때 | `pdf/` | 버킷 안 이름 앞머리. 객체 이름 = 앞머리 + DB의 `file_path`. 한 번 정해 올린 뒤에는 바꾸지 않는다(바꾸면 올린 파일을 못 찾는다) |
 | `KRX_CSV_PATH` | tag run/escalate, web, stocks set-version, prices update, flows update, peers build | `docs/stock_data/KRX_stocks_data.csv` | 종목표. 버전 정보 파일은 같은 폴더의 `<이름>.version.json`. 버전이 안 맞으면 `tag run/escalate`·`peers build`는 4, `prices update`·`flows update`와 웹은 그대로 동작 |
 | `LLM_MODEL_DEFAULT` / `LLM_MODEL_ESCALATION` / `LLM_MODEL_PHASE2` | tag run / tag escalate / 웹 분석·비교 | 위 모델 표 | 옛 이름 `OPENAI_MODEL_*`도 읽음 |
 | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | 모델 이름이 정한 공급자 | 쓰는 공급자 것만 | 유사 기업 기능(`peers build`의 임베딩, 웹 테마 검색)은 모델과 상관없이 `OPENAI_API_KEY`가 필요하다 |

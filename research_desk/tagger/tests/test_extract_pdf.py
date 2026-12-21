@@ -511,3 +511,56 @@ async def test_a_real_very_long_page_is_drawn_to_fit(tmp_path):
     assert height <= node.PAGE_IMAGE_MAX_SIDE_PX
     assert height > node.PAGE_IMAGE_MAX_SIDE_PX * 0.8          # not needlessly small
     assert width < height
+
+
+# ── the remote PDF store (core.pdfstore): plain relative paths go through it ──
+
+@pytest.mark.asyncio
+async def test_a_relative_path_only_in_the_remote_store_is_downloaded_off_the_loop(tagger_env, tmp_path):
+    from research_desk.core.tests.fake_s3 import remote_store
+    tagger_env.setenv("STORAGE_BASE_DIR", str(tmp_path / "reports"))
+    bucket = remote_store(tagger_env)
+    _make_pdf(tmp_path / "made.pdf", ["키움증권 리서치센터\n분석가: 홍길동"])
+    bucket.store("pdf/1_x.pdf", (tmp_path / "made.pdf").read_bytes())
+    loop_thread = threading.get_ident()
+    fetched_on = []
+    bucket.before_get = lambda key: fetched_on.append(threading.get_ident())
+
+    out = await extract_pdf({"file_path": "1_x.pdf"})
+
+    assert "홍길동" in out["pdf_text"] and out["pdf_unreadable"] is False
+    assert fetched_on and fetched_on[0] != loop_thread
+    assert (tmp_path / "reports" / "1_x.pdf").is_file()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("file_path", ["nowhere.pdf", "../outside.pdf", "notes.txt"])
+async def test_a_file_missing_here_and_in_the_store_reads_as_no_text(tagger_env, tmp_path, file_path):
+    from research_desk.core.tests.fake_s3 import remote_store
+    tagger_env.setenv("STORAGE_BASE_DIR", str(tmp_path / "reports"))
+    remote_store(tagger_env)
+    _make_pdf(tmp_path / "outside.pdf", ["키움증권"])
+    out = await extract_pdf({"file_path": file_path})
+    assert out == {"pdf_text": "", "pages_used": [], "pdf_unreadable": True, "page_images": []}
+
+
+@pytest.mark.asyncio
+async def test_a_store_that_cannot_be_reached_is_not_swallowed(tagger_env, tmp_path):
+    from research_desk.core.pdfstore import StorageUnavailable
+    from research_desk.core.tests.fake_s3 import client_error, remote_store
+    tagger_env.setenv("STORAGE_BASE_DIR", str(tmp_path / "reports"))
+    bucket = remote_store(tagger_env)
+    bucket.errors["get_object"] = client_error("SlowDown", 503, "GetObject")
+    with pytest.raises(StorageUnavailable):
+        await extract_pdf({"file_path": "1_x.pdf"})
+
+
+@pytest.mark.asyncio
+async def test_paths_with_a_root_or_drive_are_read_as_before_not_from_the_store(tagger_env, monkeypatch):
+    from research_desk.core.tests.fake_s3 import remote_store
+    bucket = remote_store(tagger_env)
+    seen = []
+    monkeypatch.setattr(core_pdf, "page_texts", lambda path, max_pages=None: seen.append(path) or ["키움증권"])
+    await extract_pdf({"file_path": "/reports/any.pdf"})
+    assert seen == [_resolve("/reports/any.pdf")]
+    assert bucket.calls == []

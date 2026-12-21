@@ -6,7 +6,7 @@
 - 웹 주소 네 개: `GET /api/stocks/{code}/reports`, `GET /api/reports/{rid}/pdf`, `POST /api/reports/{rid}/analyze`(`force` 질의 값), `DELETE /api/reports/{rid}/analysis`.
 - 리포트 공개 모양 `public_report(row, summary)`: 브라우저로 나가는 리포트의 유일한 모양이다. compare 응답의 `left`·`right`도 이 모양이다.
 - 다른 기능용 창구: `report_row`(내부 행), `get_report`(공개 모양 + 저장된 요약), `period_rows(since, include_oos)`, `stock_rows(code, since)`, `rows_for_stocks(codes, since)`(여러 종목의 분석 대상 행), `latest_report_sent_at()`(가장 최근 분석 대상 리포트의 `sent_at`), `tagging_in_progress(minutes=30)`(분류 작업이 도는 중인지, 개수 조회). compare는 `get_report`, coverage는 `period_rows`·`stock_rows`·`rows_for_stocks`(리포트 수), freshness는 `latest_report_sent_at`, peers는 `tagging_in_progress`(`peers build` 시작 전)를 쓴다.
-- 준비 실패 `NotReady("리포트", …)`: DB 접속 설정, 종목표 파일.
+- 준비 실패 `NotReady("리포트", …)`: DB 접속 설정, 종목표 파일, 원격 PDF 보관소 설정(PDF 주소만).
 
 ## 맡지 않는 일
 
@@ -42,7 +42,7 @@
 
 **주소.**
 - 목록: 종목표 조회는 `code.zfill(6)`, DB 조회는 받은 코드 그대로다. 종목표에 없는 코드는 DB를 읽기 전에 404 `종목을 찾을 수 없습니다.`(7자리 이상은 자르지 않으므로 404). 2000-01-01 이후 분석 대상 행을 `published_at` 내림차순, 같으면 `id` 내림차순으로 준다. 리포트 종류로 거르지 않는다(산업 리포트도 그 코드를 가지면 나온다). 요약은 나열한 id 전부로 `analysis.summaries_for`를 한 번 불러 붙인다. 업종 빈 칸은 `""`다.
-- PDF: 분석 대상 행만 내준다(`review_needed`·`pending`·`processing`·분석 대상 외 → 404 `기업 보고서를 찾을 수 없습니다.`). 경로는 `core.pdf.resolve_in_storage(core.settings.storage_base_dir(), file_path)`로만 푼다. 저장 폴더 밖이거나 `.pdf`가 아니면 404 `PDF를 찾을 수 없습니다.`, 파일이 없으면 404 `로컬 PDF 파일이 없습니다. 수집 상태를 확인해 주세요.`
+- PDF: 분석 대상 행만 내준다(`review_needed`·`pending`·`processing`·분석 대상 외 → 404 `기업 보고서를 찾을 수 없습니다.`). 경로는 `settings.load_env()` 뒤 `core.pdfstore.local_pdf(file_path)`로만 푼다(저장 폴더 안의 `.pdf`만; 원격 보관소가 켜져 있고 폴더에 없으면 먼저 받아 와 폴더에 둔다). 저장 폴더 밖이거나 `.pdf`가 아니면 404 `PDF를 찾을 수 없습니다.`, 폴더에도 보관소에도 없으면 404 `로컬 PDF 파일이 없습니다. 수집 상태를 확인해 주세요.` 보관소 설정이 틀리면 `NotReady("리포트", "PDF 보관소 설정(STORAGE_REMOTE, STORAGE_S3_*)이 올바르지 않습니다")`(자세한 이유는 로컬 경고 로그에만, 폴더에 있는 파일이어도 같다), 보관소에 닿지 못하면(`StorageUnavailable`) 잡지 않아 웹 조립부의 일반 503이다.
 - 분석 요청: 행을 먼저 읽고(404), 그다음 `analysis.analyze_report(row, force=force)`를 부른다. `force`는 질의 값(기본 거짓, FastAPI의 참·거짓 읽기, 그 밖의 값은 422)이고 참이면 저장 결과 재사용을 건너뛴다(다시 분석). analysis가 409를 낼 상황이어도 행이 없으면 404가 먼저다. analysis가 낸 `HTTPException`과 `NotReady("분석", …)`은 잡지 않고 그대로 올린다. 응답은 공개 모양 + `"analysis_reused": bool`이다.
 - 분석 결과 지우기(`delete_analysis`): 행을 먼저 읽고(404, 분석 대상 행만), 그다음 `await analysis.delete_summary(rid)` → 공개 모양(`summary: null`, `analysis_reused` 없음). 지울 결과가 없어도 200이고, 리포트 종류와 상관없이 지운다. 종목표·모델 키·AI 자리가 필요 없다. analysis의 409·`NotReady`는 그대로 올린다.
 - `rid`가 숫자가 아니면 FastAPI 422로 끝나고 DB를 읽지 않는다.
@@ -63,11 +63,11 @@
 - analysis는 `from research_desk.features import analysis` 후 `analysis.summaries_for(...)`처럼 부를 때 속성으로 찾는다. `from research_desk.features.analysis import summaries_for`로 이름을 복사해 오면 테스트의 바꿔치기가 닿지 않는다.
 - 새 읽기를 더할 때: `ReportStore` 메서드(16열, `_in_scope`/`_final_status`, `_paged_fetch`, `_to_frame`, 유효 날짜 거르기 `_on_or_after`) → `ReportsService` 메서드 → 모듈 수준 창구 함수 → `__init__.py` 최상위에 직접 묶기. 묶음·집계는 부르는 쪽이 한다. 여러 행을 읽는 새 쿼리에는 정해진 정렬(`order('id')` 등)을 두어 쪽 사이에 행이 밀리지 않게 한다.
 - 창구는 FastAPI를 불러온다(`router`, `HTTPException`을 쓰는 `service`). 그래서 모든 명령에서 import되는 다른 기능의 창구(prices, peers)는 이 창구를 최상위에서 import하지 않는다 — peers는 `peers build` 명령 함수 안에서만 부른다.
-- 설정은 `core.settings`로 읽는다: `supabase_url()`, `supabase_service_key()`, `storage_base_dir()`(현재 폴더 기준), `krx_csv_path()`.
+- 설정은 `core.settings`로 읽는다: `supabase_url()`, `supabase_service_key()`, `krx_csv_path()`. PDF 폴더(`STORAGE_BASE_DIR`, 현재 폴더 기준)와 원격 보관소 설정은 `core.pdfstore.local_pdf`가 부를 때마다 읽는다.
 
 ## 테스트
 
-- **꼭 덮을 것.** 모든 `tagging_status` × 사유 조합에서 읽기 결과가 `domain.reports.is_in_scope`와 같은지, 16열(예전 15열 다음 `publisher_type`)·쪽 크기·쪽 창(1000행 경계 앞뒤), 유효 날짜의 한국 시간 경계, 코드 0 채우기는 종목표 조회에만, 공개 모양의 키·순서와 응답 본문에 `file_path`·저장 경로·키가 없음, 404 문구, 분석·지우기 전 404, `force` 전달(없음·참·거짓), 지우기 응답(`summary: null`, 두 번 지워도 200, 종류 무관, 키·종목표 없이), analysis의 409·`NotReady`가 그대로 올라감, 준비 실패·재시도·`.env` 추가 반영·종목표 유지·버전 경고. 여러 종목 읽기의 코드 100개 경계와 겹친 행 한 번, 가장 최근 리포트의 시간대(오프셋이 다른 값도 UTC로), 분류 진행 확인의 30분 경계와 `processing`이 아닌 행 무시·행을 받지 않음.
+- **꼭 덮을 것.** 모든 `tagging_status` × 사유 조합에서 읽기 결과가 `domain.reports.is_in_scope`와 같은지, 16열(예전 15열 다음 `publisher_type`)·쪽 크기·쪽 창(1000행 경계 앞뒤), 유효 날짜의 한국 시간 경계, 코드 0 채우기는 종목표 조회에만, 공개 모양의 키·순서와 응답 본문에 `file_path`·저장 경로·키가 없음, 404 문구, 분석·지우기 전 404, `force` 전달(없음·참·거짓), 지우기 응답(`summary: null`, 두 번 지워도 200, 종류 무관, 키·종목표 없이), analysis의 409·`NotReady`가 그대로 올라감, 준비 실패·재시도·`.env` 추가 반영·종목표 유지·버전 경고, 원격 보관소에만 있는 PDF(한 번 받아 폴더에 둠)·보관소에도 없음 404·보관소 설정 틀림 503·보관소 오류 문장에 키·주소 없음. 여러 종목 읽기의 코드 100개 경계와 겹친 행 한 번, 가장 최근 리포트의 시간대(오프셋이 다른 값도 UTC로), 분류 진행 확인의 30분 경계와 `processing`이 아닌 행 무시·행을 받지 않음.
 - **가짜 DB.** `tests/fakes.py`의 `FakeSupabase`는 일부러 읽기 전용이다. 쓰기 메서드가 없어서 쓰기 코드가 생기면 테스트가 깨진다. 쓰기 메서드를 더하지 않는다. PostgREST처럼 NULL은 `eq`·`in_`·`gte`·`contains`·`ov`를 통과하지 못하고 `is_(col, 'null')`만 통과한다. `select`는 고른 열만 돌려주고, `count='exact'`는 창과 상관없이 맞는 행 수를, `head=True`는 행 없이 답한다. `order`는 PostgreSQL처럼 NULL을 오름차순 맨 뒤·내림차순 맨 앞에 둔다(`nullsfirst`로 바꿈). 같은 쿼리에 `range()`를 다시 부르면 마지막 창을 쓴다.
 - **밖에 기대지 않게.** autouse `clean_env`가 관련 환경 변수를 지우고 `core.db.supabase_client`가 오류를 내게 바꾼다(진짜 클라이언트 금지). `db` 고정물만 가짜를 내준다. 종목표는 `tmp_path`에 진짜와 같은 머리줄(첫 칸이 `"종목\n코드"`처럼 따옴표 안에서 줄을 바꾼다)로 쓰고 `domain.stocks.write_version`으로 버전 파일을 만든다. `.env` 다시 읽기는 `env_file` 고정물로만 시험한다.
 - **analysis 바꿔치기.** 이 기능이 찾는 자리에서 바꾼다: `monkeypatch.setattr(analysis, 'summaries_for', …)`, `monkeypatch.setattr(analysis, 'analyze_report', …)`, `monkeypatch.setattr(analysis, 'delete_summary', …)`. 가짜 DB가 읽기 전용이라 지우기의 성공 경로는 `delete_summary`를 바꿔 시험하고, 실제로 지우는 일은 analysis 테스트가 덮는다.
