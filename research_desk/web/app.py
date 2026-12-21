@@ -15,6 +15,19 @@ happens in the features. The common devices are the old app's (langgraph_tagger/
   no path, key or traceback), so only that feature's addresses stop.
 - Any other unexpected error → logged with its traceback, 503 with a fixed sentence.
 
+Login (``users``, the parsed ``WEB_AUTH_USERS``; none by default): ``BasicLogin``, HTTP Basic over
+every address but ``/api/health`` (the screen files too), added last so it runs first. Without a
+known name and its password: 401 ``{"detail": "인증이 필요합니다."}`` with ``WWW-Authenticate:
+Basic realm="Research Desk", charset="UTF-8"``. A password is checked with scrypt
+(``access.verify``) in a worker thread, at most ``LOGIN_SLOTS`` (4) at once; an unknown name is
+checked against a random hash, so it costs the same; a wrong one waits ``FAILED_LOGIN_DELAY_S``
+before its 401. A name and password that passed are remembered (at most ``LOGIN_CACHE_SIZE``, 64,
+the oldest forgotten first) under an HMAC of ``이름\\0비밀번호`` with a secret made for this process,
+never under the header itself. Each request other than GET / HEAD / OPTIONS of a logged-in user
+leaves one line ``웹 쓰기 요청: <이름> <메서드> <경로>`` on the ``research_desk.web.audit`` logger; a
+wrong password leaves ``웹 로그인 실패: <이름> (<접속 주소>)`` there (the name only when it has the
+name shape). Neither line holds a password or a header.
+
 ``GET /api/health`` → ``{"status": "ok"}``, whatever feature is broken. ``FEATURES`` is the one
 place features are wired, in this order, each by ``feature_router(feature)`` (spec §13): the
 window's ``web_router()`` when it has one, else its ``router``. A window that also binds a command
@@ -34,22 +47,33 @@ importing this module makes no app.
 """
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import hmac
 import logging
 import os
+import secrets
+from collections import OrderedDict
 from pathlib import Path
 from types import ModuleType
-from typing import Optional, Union
+from typing import Mapping, Optional, Union
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import Headers
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from research_desk.core.settings import NotReady
 from research_desk.features import companies, compare, coverage, flows, freshness, peers, reports, review
 
+from . import access
+
 logger = logging.getLogger(__name__)
+AUDIT_LOGGER = 'research_desk.web.audit'
+audit = logging.getLogger(AUDIT_LOGGER)
 
 # The feature registration list (spec §2, §13): a feature with web addresses is one more name here.
 FEATURES = [companies, reports, compare, coverage, review, peers, freshness, flows]
@@ -64,6 +88,14 @@ FORBIDDEN = '허용되지 않은 요청입니다.'
 UNEXPECTED = '데이터를 불러오거나 분석하지 못했습니다. 연결 상태를 확인하고 다시 시도해 주세요.'
 BUILD_FIRST = '프론트엔드를 먼저 빌드해 주세요: cd frontend && npm run build'
 
+# Login (only when users are given)
+UNAUTHORIZED = '인증이 필요합니다.'
+CHALLENGE = 'Basic realm="Research Desk", charset="UTF-8"'
+OPEN_PATH = '/api/health'
+LOGIN_SLOTS = 4
+LOGIN_CACHE_SIZE = 64
+FAILED_LOGIN_DELAY_S = 1.0
+
 # web -> research_desk -> repository
 DEFAULT_DIST = Path(__file__).resolve().parents[2] / 'frontend' / 'dist'
 
@@ -77,6 +109,87 @@ async def local_writes(request: Request, call_next):
         if origin and urlparse(origin).netloc not in ALLOWED_ORIGINS:
             return JSONResponse({'detail': FORBIDDEN}, status_code=403)
     return await call_next(request)
+
+
+def _printable(text: str) -> str:
+    """``text`` for one log line: control characters (a decoded ``%0A`` in a path) become ``?``."""
+    return ''.join(char if char.isprintable() else '?' for char in text)
+
+
+async def _pause_after_failure(seconds: float) -> None:
+    """The wait before a wrong login's 401 (a slower guess); off the worker threads."""
+    if seconds > 0:
+        await asyncio.sleep(seconds)
+
+
+class BasicLogin:
+    """HTTP Basic login over the whole app but ``OPEN_PATH`` (see the module text).
+
+    Pure ASGI, so a PDF streams through it untouched. ``users``: name → ``access.PasswordHash``.
+    The passed-login memory and the slot counter live on the event loop thread; only
+    ``access.verify`` runs in a worker thread."""
+
+    def __init__(self, app: ASGIApp, users: Mapping[str, access.PasswordHash]) -> None:
+        self.app = app
+        self.users = dict(users)
+        self.failure_delay = FAILED_LOGIN_DELAY_S
+        self._secret = secrets.token_bytes(32)
+        self._unknown = access.dummy_hash()
+        self._passed: OrderedDict[bytes, str] = OrderedDict()
+        self._slots: Optional[asyncio.Semaphore] = None
+        self._slots_loop: Optional[asyncio.AbstractEventLoop] = None
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope['type'] != 'http' or scope['path'] == OPEN_PATH:
+            await self.app(scope, receive, send)
+            return
+        headers = Headers(scope=scope)
+        name = await self._login(headers.get('authorization'), scope)
+        if name is None:
+            response = JSONResponse({'detail': UNAUTHORIZED}, status_code=401,
+                                    headers={'WWW-Authenticate': CHALLENGE})
+            await response(scope, receive, send)
+            return
+        if scope['method'] not in SAFE_METHODS:
+            audit.info('웹 쓰기 요청: %s %s %s', name, scope['method'], _printable(scope['path']))
+        await self.app(scope, receive, send)
+
+    async def _login(self, header: Optional[str], scope: Scope) -> Optional[str]:
+        """The logged-in name, or None (after the failure wait when something wrong was sent)."""
+        if header is None:
+            return None   # a browser's first request: no wait, it asks the user next
+        credentials = access.basic_credentials(header)
+        if credentials is None:
+            await _pause_after_failure(self.failure_delay)
+            return None
+        name, password = credentials
+        key = hmac.new(self._secret, f'{name}\0{password}'.encode('utf-8'), hashlib.sha256).digest()
+        if key in self._passed:
+            self._passed.move_to_end(key)
+            return self._passed[key]
+        stored = self.users.get(name)
+        passed = await self._verify(password, stored if stored is not None else self._unknown)
+        if passed and stored is not None:
+            self._passed[key] = name
+            while len(self._passed) > LOGIN_CACHE_SIZE:
+                self._passed.popitem(last=False)
+            return name
+        client = scope.get('client')
+        audit.warning('웹 로그인 실패: %s (%s)', name if access.valid_name(name) else '?',
+                      client[0] if client else '?')
+        await _pause_after_failure(self.failure_delay)
+        return None
+
+    async def _verify(self, password: str, stored: access.PasswordHash) -> bool:
+        async with self._login_slots():
+            return await asyncio.to_thread(access.verify, password, stored)
+
+    def _login_slots(self) -> asyncio.Semaphore:
+        """``LOGIN_SLOTS`` scrypt checks at once, counted on the running event loop."""
+        loop = asyncio.get_running_loop()
+        if self._slots_loop is not loop:
+            self._slots, self._slots_loop = asyncio.Semaphore(LOGIN_SLOTS), loop
+        return self._slots
 
 
 async def not_ready(request: Request, exc: NotReady) -> JSONResponse:
@@ -104,14 +217,18 @@ def feature_router(feature: ModuleType) -> APIRouter:
     return feature.router
 
 
-def create_app(dist: Optional[PathLike] = None) -> FastAPI:
+def create_app(dist: Optional[PathLike] = None, *,
+               users: Optional[Mapping[str, access.PasswordHash]] = None) -> FastAPI:
     """The web app: common devices, error answers, ``/api/health``, the features in ``FEATURES``
     order (each by ``feature_router``), then the screen files from ``dist`` (default
-    ``DEFAULT_DIST``)."""
+    ``DEFAULT_DIST``). With ``users`` (name → hash, not empty) the login runs first; without, the
+    app is the one of ``create_app()``. Reads no setting: the ``web`` command passes them in."""
     dist = Path(dist) if dist is not None else DEFAULT_DIST
     app = FastAPI(title=TITLE, docs_url=None, redoc_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
     app.middleware('http')(local_writes)
+    if users:
+        app.add_middleware(BasicLogin, users=users)   # added last: runs first
     app.exception_handler(NotReady)(not_ready)
     app.exception_handler(Exception)(unexpected_error)
     app.get('/api/health')(health)

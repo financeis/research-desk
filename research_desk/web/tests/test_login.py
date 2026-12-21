@@ -1,0 +1,372 @@
+"""web.app's login (HTTP Basic), on the assembled app made with ``users``.
+
+- Without users (``create_app()`` or an empty mapping) there is no login at all: the app of the
+  other web tests, untouched.
+- With users every address but ``/api/health`` answers 401 ``{"detail": "인증이 필요합니다."}`` with
+  ``WWW-Authenticate: Basic realm="Research Desk", charset="UTF-8"`` until a known name and its
+  password come — the screen (``/``), its files (``/assets``) and ``/openapi.json`` too.
+- A wrong password, an unknown name (checked against a random hash: the same scrypt work) or a
+  header that is not Basic credentials is a 401 after the failure wait; no header at all is a 401
+  without the wait (a browser's first request) and without any check.
+- A login that passed is remembered: at most 64, the oldest forgotten first, under an HMAC of the
+  name and password — another spelling of the same header is the same login, and no key holds the
+  password or the header.
+- scrypt runs in a worker thread, never on the event loop thread, at most 4 at once.
+- The login runs before the origin and host checks: without credentials anything is 401, with
+  them the old 403 / 400 answers come back.
+- A logged-in request other than GET / HEAD / OPTIONS leaves one audit line with the name, the
+  method and the path; a wrong password leaves one with the name; neither holds the password or
+  the header.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import logging
+import threading
+import time
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from research_desk.features.companies import service as companies_service
+from research_desk.web import access
+from research_desk.web import app as app_module
+from research_desk.web.app import BasicLogin, create_app
+
+from .fakes import APP_JS, FORBIDDEN, INDEX_HTML, UNDO_UNKNOWN, FakeCompanies
+
+PASSWORD = 'correct horse battery'
+UNAUTHORIZED = {'detail': '인증이 필요합니다.'}
+CHALLENGE = 'Basic realm="Research Desk", charset="UTF-8"'
+UNDO = '/api/review/undo/unknown'
+AUDIT = 'research_desk.web.audit'
+
+
+def basic(name: str, password: str, scheme: str = 'Basic') -> dict:
+    token = base64.b64encode(f'{name}:{password}'.encode('utf-8')).decode('ascii')
+    return {'Authorization': f'{scheme} {token}'}
+
+
+@pytest.fixture(scope='module')
+def kim_hash() -> access.PasswordHash:
+    return access.parse_hash(access.hash_password(PASSWORD))
+
+
+@pytest.fixture
+def users(kim_hash) -> dict:
+    return {'kim': kim_hash}
+
+
+@pytest.fixture
+def pauses(monkeypatch) -> list:
+    """The failure waits, recorded instead of slept."""
+    waited = []
+
+    async def pause(seconds):
+        waited.append(seconds)
+
+    monkeypatch.setattr(app_module, '_pause_after_failure', pause)
+    return waited
+
+
+@pytest.fixture
+def checks(monkeypatch) -> list:
+    """Every scrypt check: (password, stored hash), then the real check."""
+    seen = []
+    real = access.verify
+
+    def verify(password, stored):
+        seen.append((password, stored))
+        return real(password, stored)
+
+    monkeypatch.setattr(access, 'verify', verify)
+    return seen
+
+
+@pytest.fixture
+def login_app(dist, users, pauses):
+    app = create_app(dist=dist, users=users)
+    yield app
+    app.dependency_overrides.clear()
+
+
+def login_layer(app) -> BasicLogin:
+    """The app's BasicLogin, once its middleware stack is built (after a first request)."""
+    layer = app.middleware_stack
+    while layer is not None and not isinstance(layer, BasicLogin):
+        layer = getattr(layer, 'app', None)
+    assert layer is not None
+    return layer
+
+
+def audit_lines(caplog) -> list[str]:
+    return [record.getMessage() for record in caplog.records if record.name == AUDIT]
+
+
+# ── no users, no login ───────────────────────────────────────────────────────
+
+@pytest.mark.parametrize('users_given', [None, {}], ids=['no argument', 'empty'])
+def test_without_users_there_is_no_login(dist, users_given):
+    app = create_app(dist=dist, users=users_given) if users_given is not None else create_app(dist=dist)
+    with TestClient(app) as client:
+        assert client.get('/').content == INDEX_HTML
+        assert (client.post(UNDO).status_code, client.post(UNDO).json()) == (409, UNDO_UNKNOWN)
+    assert not [middleware for middleware in app.user_middleware if middleware.cls is BasicLogin]
+
+
+# ── the 401 ──────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize('method,address', [
+    ('GET', '/'), ('GET', '/assets/app.js'), ('GET', '/assets/missing.js'), ('GET', '/openapi.json'),
+    ('GET', '/api/workspace'), ('GET', '/api/reports/1/pdf'), ('GET', '/api/review/1/pages/1'),
+    ('POST', UNDO), ('PUT', '/api/favorites/016360'), ('DELETE', '/api/reports/1/analysis'),
+    ('HEAD', '/'), ('GET', '/docs'), ('GET', '/api/health/'), ('GET', '/nowhere'),
+])
+def test_without_credentials_every_address_is_401_with_the_challenge(login_app, checks, pauses, method,
+                                                                    address):
+    with TestClient(login_app) as client:
+        response = client.request(method, address)
+    assert response.status_code == 401
+    assert response.headers['www-authenticate'] == CHALLENGE
+    if method != 'HEAD':
+        assert response.json() == UNAUTHORIZED
+        assert response.headers['content-type'] == 'application/json'
+    assert checks == [] and pauses == []   # nothing was sent: no check, no wait
+
+
+@pytest.mark.parametrize('headers', [{}, basic('kim', 'wrong password!!'), basic('nobody', PASSWORD),
+                                     {'Authorization': 'Bearer abc'}])
+def test_health_is_open_whatever_is_sent(login_app, checks, headers):
+    with TestClient(login_app) as client:
+        response = client.get('/api/health', headers=headers)
+    assert (response.status_code, response.json()) == (200, {'status': 'ok'})
+    assert checks == []
+
+
+def test_the_right_password_opens_the_screen_its_files_and_the_api(login_app, checks):
+    login_app.dependency_overrides[companies_service.get_service] = FakeCompanies
+    credentials = basic('kim', PASSWORD)
+    with TestClient(login_app) as client:
+        index = client.get('/', headers=credentials)
+        asset = client.get('/assets/app.js', headers=credentials)
+        workspace = client.get('/api/workspace', headers=credentials)
+        undo = client.post(UNDO, headers=credentials)
+    assert (index.status_code, index.content) == (200, INDEX_HTML)
+    assert index.headers['cache-control'] == 'no-cache'
+    assert (asset.status_code, asset.content) == (200, APP_JS)
+    assert workspace.json() == {'stocks': [], 'favorites': []}
+    assert (undo.status_code, undo.json()) == (409, UNDO_UNKNOWN)
+    assert len(checks) == 1   # checked once, then remembered
+
+
+def test_a_wrong_password_is_401_after_the_wait_and_does_not_lock_the_user_out(login_app, checks, pauses,
+                                                                              kim_hash):
+    with TestClient(login_app) as client:
+        wrong = client.get('/', headers=basic('kim', 'correct horse batterY'))
+        right = client.get('/', headers=basic('kim', PASSWORD))
+    assert (wrong.status_code, wrong.json()) == (401, UNAUTHORIZED)
+    assert wrong.headers['www-authenticate'] == CHALLENGE
+    assert right.status_code == 200
+    assert checks == [('correct horse batterY', kim_hash), (PASSWORD, kim_hash)]
+    assert pauses == [app_module.FAILED_LOGIN_DELAY_S]
+    assert 0 < app_module.FAILED_LOGIN_DELAY_S <= 2
+
+
+def test_an_unknown_name_takes_the_scrypt_path_too(login_app, checks, pauses, kim_hash):
+    with TestClient(login_app) as client:
+        response = client.get('/', headers=basic('nobody', PASSWORD))
+    assert (response.status_code, response.json()) == (401, UNAUTHORIZED)
+    [(password, stored)] = checks
+    assert password == PASSWORD
+    assert stored == login_layer(login_app)._unknown and stored != kim_hash
+    assert pauses == [app_module.FAILED_LOGIN_DELAY_S]
+
+
+def test_the_names_are_case_sensitive(login_app, checks):
+    with TestClient(login_app) as client:
+        assert client.get('/', headers=basic('KIM', PASSWORD)).status_code == 401
+    assert [stored for _, stored in checks] == [login_layer(login_app)._unknown]
+
+
+@pytest.mark.parametrize('header', ['Bearer abc', 'Basic !!!!', 'Basic a2lt', 'Digest kim',
+                                    'Basic ' + base64.b64encode(b'kim:\xff').decode('ascii')])
+def test_a_header_that_is_not_basic_credentials_is_401_after_the_wait_without_a_check(login_app, checks,
+                                                                                     pauses, header):
+    with TestClient(login_app) as client:
+        response = client.get('/', headers={'Authorization': header})
+    assert (response.status_code, response.json()) == (401, UNAUTHORIZED)
+    assert checks == []
+    assert pauses == [app_module.FAILED_LOGIN_DELAY_S]
+
+
+def test_the_failure_wait_really_waits(monkeypatch):
+    slept = []
+
+    async def sleep(seconds):
+        slept.append(seconds)
+
+    monkeypatch.setattr(app_module.asyncio, 'sleep', sleep)
+    asyncio.run(app_module._pause_after_failure(1.0))
+    asyncio.run(app_module._pause_after_failure(0))
+    assert slept == [1.0]
+
+
+# ── the memory of passed logins ──────────────────────────────────────────────
+
+def test_another_spelling_of_the_same_login_is_one_check(login_app, checks):
+    with TestClient(login_app) as client:
+        for scheme in ('Basic', 'basic', 'BASIC'):
+            assert client.get('/', headers=basic('kim', PASSWORD, scheme)).status_code == 200
+        token = base64.b64encode(f'kim:{PASSWORD}'.encode()).decode()
+        assert client.get('/', headers={'Authorization': f'  Basic   {token} '}).status_code == 200
+    assert len(checks) == 1
+    remembered = login_layer(login_app)._passed
+    assert len(remembered) == 1
+    [(key, name)] = remembered.items()
+    assert name == 'kim' and isinstance(key, bytes) and len(key) == 32
+    assert PASSWORD.encode() not in key and token.encode() not in key
+
+
+def test_a_wrong_password_is_never_remembered(login_app, checks):
+    with TestClient(login_app) as client:
+        for _ in range(3):
+            assert client.get('/', headers=basic('kim', 'wrong password!!')).status_code == 401
+    assert len(checks) == 3
+    assert len(login_layer(login_app)._passed) == 0
+
+
+def test_the_memory_keeps_at_most_64_logins_the_oldest_forgotten_first(dist, pauses, monkeypatch):
+    # 70 users; a stand-in check (the password is "pw-<salt byte>") instead of scrypt
+    users = {f'user{i}': access.PasswordHash(salt=bytes([i]) * 16, key=bytes(32)) for i in range(70)}
+    checked = []
+
+    def verify(password, stored):
+        checked.append(password)
+        return password == f'pw-{stored.salt[0]}'
+
+    monkeypatch.setattr(access, 'verify', verify)
+    app = create_app(dist=dist, users=users)
+    assert app_module.LOGIN_CACHE_SIZE == 64
+    with TestClient(app) as client:
+        for i in range(70):
+            assert client.get('/', headers=basic(f'user{i}', f'pw-{i}')).status_code == 200
+        remembered = login_layer(app)._passed
+        assert len(remembered) == 64
+        assert list(remembered.values()) == [f'user{i}' for i in range(6, 70)]
+        checked.clear()
+        assert client.get('/', headers=basic('user69', 'pw-69')).status_code == 200   # remembered
+        assert checked == []
+        assert client.get('/', headers=basic('user0', 'pw-0')).status_code == 200     # forgotten
+        assert checked == ['pw-0']
+        assert len(remembered) == 64 and next(reversed(remembered.values())) == 'user0'
+        assert 'user6' not in remembered.values()   # the oldest made room
+
+
+def test_each_app_has_its_own_secret(dist, users):
+    first, second = create_app(dist=dist, users=users), create_app(dist=dist, users=users)
+    for app in (first, second):
+        with TestClient(app) as client:
+            client.get('/api/health')
+    assert login_layer(first)._secret != login_layer(second)._secret
+    assert len(login_layer(first)._secret) == 32
+
+
+# ── worker threads and slots ─────────────────────────────────────────────────
+
+def async_client(app) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://testserver')
+
+
+async def test_scrypt_never_runs_on_the_event_loop_thread(dist, users, pauses, monkeypatch):
+    loop_thread = threading.get_ident()
+    threads = []
+    real = access.verify
+
+    def verify(password, stored):
+        threads.append(threading.get_ident())
+        return real(password, stored)
+
+    monkeypatch.setattr(access, 'verify', verify)
+    app = create_app(dist=dist, users=users)
+    async with async_client(app) as client:
+        assert (await client.get('/', headers=basic('kim', PASSWORD))).status_code == 200
+        assert (await client.get('/', headers=basic('kim', 'wrong password!!'))).status_code == 401
+        assert (await client.get('/', headers=basic('nobody', PASSWORD))).status_code == 401
+    assert len(threads) == 3
+    assert loop_thread not in threads
+
+
+async def test_at_most_4_checks_run_at_once(dist, users, pauses, monkeypatch):
+    lock = threading.Lock()
+    running, most, done = [0], [0], []
+
+    def verify(password, stored):
+        with lock:
+            running[0] += 1
+            most[0] = max(most[0], running[0])
+        time.sleep(0.1)
+        with lock:
+            running[0] -= 1
+            done.append(password)
+        return False
+
+    monkeypatch.setattr(access, 'verify', verify)
+    app = create_app(dist=dist, users=users)
+    async with async_client(app) as client:
+        answers = await asyncio.gather(*[client.get('/', headers=basic('kim', f'wrong password {i:02}'))
+                                         for i in range(10)])
+    assert [answer.status_code for answer in answers] == [401] * 10
+    assert len(done) == 10
+    assert app_module.LOGIN_SLOTS == 4
+    assert most[0] == 4
+
+
+# ── its place among the common devices ───────────────────────────────────────
+
+def test_the_login_runs_before_the_origin_and_host_checks(login_app):
+    credentials = basic('kim', PASSWORD)
+    other_host = {'host': 'example.com'}
+    other_origin = {'origin': 'https://example.com'}
+    with TestClient(login_app) as client:
+        assert client.get('/', headers=other_host).status_code == 401
+        assert client.post(UNDO, headers=other_origin).status_code == 401
+        host = client.get('/', headers=other_host | credentials)
+        origin = client.post(UNDO, headers=other_origin | credentials)
+        own = client.post(UNDO, headers={'origin': 'http://127.0.0.1:8520'} | credentials)
+    assert (host.status_code, host.text) == (400, 'Invalid host header')
+    assert (origin.status_code, origin.json()) == (403, FORBIDDEN)
+    assert (own.status_code, own.json()) == (409, UNDO_UNKNOWN)
+    classes = [middleware.cls for middleware in login_app.user_middleware]
+    assert classes[0] is BasicLogin and classes.count(BasicLogin) == 1   # the outermost
+
+
+# ── the audit lines ──────────────────────────────────────────────────────────
+
+def test_a_logged_in_write_leaves_one_line_with_the_name_method_and_path(login_app, caplog):
+    credentials = basic('kim', PASSWORD)
+    with caplog.at_level(logging.INFO, logger=AUDIT), TestClient(login_app) as client:
+        client.get('/', headers=credentials)
+        client.get('/api/review', headers=credentials, params={'skipped': 1})
+        client.post(UNDO, headers=credentials)
+        client.delete('/api/reports/7/analysis', headers=credentials)
+        client.post('/api/review/undo/a%0Ab', headers=credentials)
+    lines = audit_lines(caplog)
+    assert lines == ['웹 쓰기 요청: kim POST /api/review/undo/unknown',
+                     '웹 쓰기 요청: kim DELETE /api/reports/7/analysis',
+                     '웹 쓰기 요청: kim POST /api/review/undo/a?b']   # one line, even with %0A
+    token = credentials['Authorization'].split()[1]
+    for record in caplog.records:
+        assert PASSWORD not in record.getMessage() and token not in record.getMessage()
+
+
+def test_a_wrong_password_leaves_one_line_without_the_password(login_app, caplog):
+    with caplog.at_level(logging.INFO, logger=AUDIT), TestClient(login_app) as client:
+        client.post(UNDO, headers=basic('kim', 'wrong password!!'))
+        client.get('/', headers=basic('bad name\nforged', 'wrong password!!'))
+        client.get('/')   # nothing sent: no line
+    lines = audit_lines(caplog)
+    assert lines == ['웹 로그인 실패: kim (testclient)', '웹 로그인 실패: ? (testclient)']
+    assert all('wrong password' not in line for line in lines)
+    assert not [line for line in lines if line.startswith('웹 쓰기 요청')]   # refused: not a write
