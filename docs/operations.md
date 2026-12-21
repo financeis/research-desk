@@ -158,6 +158,8 @@ Docker Engine 25.0 이상이 필요하다. 이미지의 상태 확인(`HEALTHCHE
 - PC의 `.env`를 그대로 쓰지 말고 컨테이너용을 따로 만드는 편이 낫다: `.env`의 모든 값이 컨테이너 환경에 들어가므로(`docker inspect`로 보인다) 웹에 필요 없는 키(텔레그램·KIS·DB 직접 연결)는 빼 둔다.
 - `WEB_HOST`·`WEB_PORT`·`STORAGE_BASE_DIR`·`FAVORITES_PATH`·`KRX_CSV_PATH`는 `compose.yaml`이 정한다(`.env`보다 우선).
 
+컨테이너용 `.env`는 한 줄에 `이름=값` 하나만 쓴다(Docker 설명서의 `env_file` 형식 기준). 값 뒤에 `# 설명`을 붙이지 않는다 — 설명은 그 위에 `#`로 시작하는 줄로 쓴다. `docker compose`는 빈칸 뒤의 `#`부터를 지우지만 `docker run --env-file`은 그것까지 값으로 넣는다(숫자 설정이면 오류). 따옴표는 필요 없다. 값에 `$`가 들어 있으면(비밀번호 등) `docker compose`가 `$` 뒤의 글자를 다른 설정 이름으로 보고 바꿔 넣으므로, 그 값만 작은따옴표로 감싼다(`이름='값'` — 작은따옴표 안만 글자 그대로이고, 따옴표 없이나 큰따옴표 안에서는 바뀐다).
+
 실행과 확인:
 - 켜기: `docker compose up -d --build`. 코드·화면·종목표를 바꾼 뒤에도 같은 명령이다(셋 다 이미지 안에 들어 있다).
 - 상태: `docker compose ps`가 `healthy`면 정상(`/api/health`를 30초마다 본다). 설치 점검: `docker compose run --rm web python -m research_desk doctor --profile web`.
@@ -391,7 +393,7 @@ python -m research_desk peers inspect
 
 ## 고정 버전 파일(constraints.txt) 새로 만들기
 
-`constraints.txt`는 세 요구 파일(`requirements.txt`·`requirements-workspace.txt`·`requirements-dev.txt`)이 끌어오는 모든 패키지를 테스트를 통과한 버전 하나씩으로 적은 목록이다. 설치(위 "처음 설치" 1)와 웹 서버 이미지(`Dockerfile`)가 이 파일로 버전을 맞춘다. 목록에 있어도 설치할 패키지가 아니면 깔지 않는다(버전만 정한다). 커밋 검사의 `research_desk/tests/test_constraints.py`가 이 파일과 지금 가상 환경이 어긋나면(빠진 패키지, 쓰지 않는 패키지, 다른 버전) 실패하며 무엇이 어긋났는지 적는다.
+`constraints.txt`는 세 요구 파일(`requirements.txt`·`requirements-workspace.txt`·`requirements-dev.txt`)이 끌어오는 모든 패키지를 테스트를 통과한 버전 하나씩으로 적은 목록이다. 설치(위 "처음 설치" 1)와 웹 서버 이미지(`Dockerfile`)가 이 파일로 버전을 맞춘다. 목록에 있어도 설치할 패키지가 아니면 깔지 않는다(버전만 정한다). 커밋 검사의 `research_desk/tests/test_constraints.py`가 이 파일과 지금 가상 환경이 어긋나면(빠진 패키지, 쓰지 않는 패키지, 다른 버전) 실패하며 무엇이 어긋났는지 적는다. 같은 검사가 이미지 쪽도 따로 본다: `Dockerfile`의 바탕 이미지 이름(`python:3.11-…`)에서 파이썬 버전을 읽어, 리눅스·그 파이썬 버전에서 이미지가 깔 패키지가 모두 고정되어 있는지 본다(이 PC가 윈도우라 윈도우에서만 깔리는 것과 리눅스에서만 깔리는 것이 다를 수 있다). 다만 이 PC에 깔리지 않은 리눅스 전용 패키지가 다시 끌어오는 패키지는 이 PC에서 알 수 없어, 그런 패키지가 생기면 이미지를 실제로 만들어 확인한다(아래 4).
 
 패키지를 올리거나(보안 수정 등) 요구 파일에 패키지를 더한 뒤 (순서대로):
 1. 빈 임시 가상 환경에 `-c` 없이 설치한다 — 요구 파일의 범위 안에서 그날의 최신판이 깔린다. 이 PC의 `.venv`는 쓰지 않는다(요구 파일 밖의 패키지가 섞여 있을 수 있다).
