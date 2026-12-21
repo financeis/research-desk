@@ -13,8 +13,10 @@ happens in the features. The common devices are the old app's (langgraph_tagger/
   ``localhost:8520``, ``127.0.0.1:5173`` or ``localhost:5173`` → 403 ``허용되지 않은 요청입니다.``.
   These own pages are compared as ``host:port``, the scheme not looked at (as before); an origin
   added with ``added_origins`` (``WEB_ALLOWED_ORIGINS``) is compared scheme, host and port
-  (``access.origin_key``). The host check is added first and the origin check second, as before,
-  so the origin check still runs first.
+  (``access.origin_key``). An empty ``Origin`` or one that cannot be read as an origin
+  (``http://[``) is 403 too, never an error; only a write without the header goes through. The
+  host check is added first and the origin check second, as before, so the origin check still
+  runs first.
 - A feature that cannot prepare raises ``core.settings.NotReady`` → 503 ``{"detail": "<기능 이름>
   기능을 지금 쓸 수 없습니다: <이유>"}`` and one warning line in the local log (the reason holds
   no path, key or traceback), so only that feature's addresses stop.
@@ -187,13 +189,20 @@ def origin_check(own_origins: Collection[str], added_origins: Collection[access.
     own, added = frozenset(own_origins), frozenset(added_origins)
 
     def allowed(origin: str) -> bool:
-        return urlparse(origin).netloc in own or (bool(added) and access.origin_key(origin) in added)
+        """Whether ``origin`` may write; never raises (``urlparse`` does on ``http://[``)."""
+        try:
+            netloc = urlparse(origin).netloc
+        except ValueError:
+            return False
+        return netloc in own or (bool(added) and access.origin_key(origin) in added)
 
     async def local_writes(request: Request, call_next):
-        """Refuse a write from a page of another origin (403)."""
+        """Refuse a write from a page of another origin (403). An ``Origin`` header that names no
+        origin (empty, malformed) is another origin too; only a write without the header (a
+        script on this PC) is let through."""
         if request.method not in SAFE_METHODS:
             origin = request.headers.get('origin')
-            if origin and not allowed(origin):
+            if origin is not None and not allowed(origin):
                 return JSONResponse({'detail': FORBIDDEN}, status_code=403)
         return await call_next(request)
 
