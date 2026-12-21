@@ -13,7 +13,8 @@ Where the file is read from (``_locate``, in the worker thread): a stored path w
 drive or a root (``C:\…``, ``/…``) is read where ``_resolve`` puts it, as before; a
 plain relative path — every collected row — goes through ``core.pdfstore.local_pdf``:
 inside STORAGE_BASE_DIR, downloaded first from the remote PDF store when that is on and
-the file is not here yet. ``PDFNotFound`` (outside the folder, not a ``.pdf``, missing
+the file is not here yet, with the row budget (``ROW_BUDGET``, ``local_pdf``'s default: it
+ends within half the row deadline). ``PDFNotFound`` (outside the folder, not a ``.pdf``, missing
 here and in the store) is the same "no text" result as a missing file before, so the row
 goes to review. ``StorageUnavailable`` and ``StorageConfigError`` are not caught: the
 row's run fails and the orchestrator puts the row back to ``pending``.

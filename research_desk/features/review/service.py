@@ -12,7 +12,8 @@ to the browser with every column but ``file_path``, plus ``pdf_url`` (``/api/rev
 The PDF, the preview and the pages. The row is read by id, whatever its status; its file must be a
 ``.pdf`` inside the storage folder (``core.pdfstore.local_pdf``: the rule of
 ``core.pdf.resolve_in_storage`` under ``STORAGE_BASE_DIR``, the same 404 texts as the report PDF;
-with the remote PDF store on, a file not here yet is downloaded first). ``.env`` is not read again
+with the remote PDF store on, a file not here yet is downloaded first, with the patient budget
+``PATIENT_BUDGET`` — up to 300 s, in FastAPI's worker thread). ``.env`` is not read again
 for it, except once when the store settings look wrong (then the PDF is tried once more). A remote
 store setting still wrong after that is ``NotReady("검토", "PDF 보관소 설정(STORAGE_REMOTE, STORAGE_S3_*)이 올바르지 않습니다")``
 (the cause in the local log); a store that cannot be reached is the web app's general 503. The preview counts the pages and offers at most the first
@@ -218,10 +219,10 @@ def _local_pdf(file_path: str) -> Path:
     settings look wrong (``StorageConfigError``) is it read once more — values added since the
     start fill the gaps, existing ones win — and the PDF tried once again."""
     try:
-        return pdfstore.local_pdf(file_path)
+        return pdfstore.local_pdf(file_path, budget=pdfstore.PATIENT_BUDGET)
     except pdfstore.StorageConfigError:
         settings.load_env()
-        return pdfstore.local_pdf(file_path)
+        return pdfstore.local_pdf(file_path, budget=pdfstore.PATIENT_BUDGET)
 
 
 def connect() -> ReviewStore:

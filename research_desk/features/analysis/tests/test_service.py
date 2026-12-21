@@ -1277,6 +1277,26 @@ async def test_a_pdf_only_in_the_remote_store_is_downloaded_off_the_event_loop(d
     assert (storage / '2026' / 'r.pdf').is_file()
 
 
+async def test_a_slow_but_healthy_download_gets_the_patient_budget(db, ai, storage, key, monkeypatch,
+                                                                   tmp_path):
+    """The tagger's 35 s would fail it; analysis waits up to 300 s (in a worker thread)."""
+    import itertools
+
+    from research_desk.core import pdfstore
+    from research_desk.core.tests.fake_s3 import remote_store
+    bucket = remote_store(monkeypatch)
+    made = tmp_path / 'made'
+    made.mkdir()
+    write_pdf(made, 'r.pdf', ['Target 85,000 OP 2026F 1,234'])
+    bucket.store('pdf/2026/r.pdf', (made / 'r.pdf').read_bytes())
+    monkeypatch.setattr(pdfstore, '_clock', itertools.count(0, 40).__next__)   # 40 s a reading
+
+    summary, reused = await analysis.analyze_report(row(25, file_path='2026/r.pdf'))
+
+    assert reused is False and len(ai.calls) == 1
+    assert (storage / '2026' / 'r.pdf').is_file()
+
+
 async def test_a_pdf_missing_in_the_remote_store_too_is_the_old_404(db, ai, storage, key, monkeypatch):
     from research_desk.core.tests.fake_s3 import remote_store
     remote_store(monkeypatch)

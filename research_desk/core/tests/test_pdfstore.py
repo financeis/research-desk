@@ -1033,11 +1033,14 @@ def test_cache_reads_and_the_commands_use_their_own_client(s3, storage, tmp_path
 def test_the_cache_bound_is_the_documented_arithmetic():
     # get_object until its headers: 2 tries x (connect 5 + first byte 10) + one backoff <= 1 + 5
     headers = 2 * (5 + 10) + (1 + 5)
-    # the body: the deadline (35) plus one piece that gets no byte for 10 s
-    body = 35 + 10
+    # the body: the budget's deadline plus one piece that gets no byte for 10 s
+    row_body, patient_body = 35 + 10, 300 + 10
     assert (pdfstore.CACHE_CONNECT_TIMEOUT_S, pdfstore.CACHE_READ_TIMEOUT_S,
-            pdfstore.CACHE_MAX_RETRIES, pdfstore.CACHE_DEADLINE_S) == (5, 10, 1, 35)
-    assert pdfstore.cache_download_bound_s() == max(headers, body) == 45
+            pdfstore.CACHE_MAX_RETRIES) == (5, 10, 1)
+    assert (pdfstore.ROW_BUDGET.deadline_s, pdfstore.PATIENT_BUDGET.deadline_s) == (35, 300)
+    assert pdfstore.cache_download_bound_s() == max(headers, row_body) == 45            # the default
+    assert pdfstore.cache_download_bound_s(pdfstore.ROW_BUDGET) == 45
+    assert pdfstore.cache_download_bound_s(pdfstore.PATIENT_BUDGET) == max(headers, patient_body) == 310
 
 
 class _Clock:
@@ -1055,10 +1058,30 @@ def test_a_cache_download_past_its_deadline_fails_and_leaves_nothing(s3, storage
     s3.store("pdf/slow.pdf", b"%PDF" + b"x" * (20 * pdfstore.PIECE_BYTES))
     monkeypatch.setattr(pdfstore, "_clock", _Clock(step=10.0))     # each piece "takes" 10 s
     with pytest.raises(StorageUnavailable) as exc:
-        pdfstore.local_pdf("slow.pdf")
-    assert pdfstore.TOO_SLOW.format(seconds=pdfstore.CACHE_DEADLINE_S) in str(exc.value)
+        pdfstore.local_pdf("slow.pdf")                                # the row budget: 35 s
+    assert pdfstore.TOO_SLOW.format(seconds=35) in str(exc.value)
     assert not (storage / "slow.pdf").exists()
     assert _leftovers(storage) == []
+
+
+def test_a_patient_download_may_take_longer_than_the_row_budget(s3, storage, monkeypatch):
+    """The web app and tag requeue: a large PDF on a slow but healthy link (here about 200 s)
+    comes down and stays in the cache, where the row budget gives up after 35 s."""
+    data = b"%PDF" + b"x" * (20 * pdfstore.PIECE_BYTES)
+    s3.store("pdf/slow.pdf", data)
+    monkeypatch.setattr(pdfstore, "_clock", _Clock(step=10.0))     # each piece "takes" 10 s
+    path = pdfstore.local_pdf("slow.pdf", budget=pdfstore.PATIENT_BUDGET)
+    assert path.read_bytes() == data and _leftovers(storage) == []
+    assert s3.built == [pdfstore.CACHE]                             # the same quick socket waits
+
+
+def test_a_patient_download_still_has_a_deadline(s3, storage, monkeypatch):
+    s3.store("pdf/slow.pdf", b"%PDF" + b"x" * (40 * pdfstore.PIECE_BYTES))
+    monkeypatch.setattr(pdfstore, "_clock", _Clock(step=10.0))     # 40 pieces: about 400 s
+    with pytest.raises(StorageUnavailable) as exc:
+        pdfstore.local_pdf("slow.pdf", budget=pdfstore.PATIENT_BUDGET)
+    assert pdfstore.TOO_SLOW.format(seconds=300) in str(exc.value)
+    assert not (storage / "slow.pdf").exists() and _leftovers(storage) == []
 
 
 def test_a_download_for_the_commands_has_no_deadline(s3, tmp_path, monkeypatch):

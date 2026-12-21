@@ -13,7 +13,8 @@ comparisons, and the web server's busy-report marker.
    missing DB setting stops the request before the AI as it does without ``force``;
 4. model key / codex CLI (``phase2_llm``) → ``NotReady("분석", …)``;
 5. PDF in the storage folder (404), through ``core.pdfstore.local_pdf`` in a worker thread
-   (downloaded first from the remote PDF store when that is on and the file is not here yet; a
+   (downloaded first from the remote PDF store when that is on and the file is not here yet, with
+   the patient budget ``PATIENT_BUDGET`` — up to 300 s, still inside the AI slot; a
    wrong store setting → ``NotReady("분석", …)``, a store that cannot be reached → the web app's
    general 503); the text of every page, read once (422 when the file
    cannot be opened or has no pages); one decision for the whole document
@@ -280,7 +281,7 @@ def _local_pdf(file_path: str) -> Path:
     that is on): 404 with the PDF text, NotReady for a wrong store setting. Blocking: run it in a
     worker thread."""
     try:
-        return pdfstore.local_pdf(file_path)
+        return pdfstore.local_pdf(file_path, budget=pdfstore.PATIENT_BUDGET)
     except pdfstore.StorageConfigError as exc:
         logger.warning("PDF store settings: %s", exc)
         raise NotReady(AREA, PDF_STORE_NOT_CONFIGURED) from None

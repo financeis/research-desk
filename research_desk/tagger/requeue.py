@@ -259,7 +259,8 @@ def first_page_renders(file_path: Optional[str]) -> bool:
     Uses the tagger's own picture rule (``extract_pdf.render_page_images``: drawn at the
     tagger's dpi, smaller when over the AI limits), so a row picked here is one the
     tagger will really read from a picture. The file is found through
-    ``core.pdfstore.local_pdf`` (downloaded first when the remote PDF store is on). No path,
+    ``core.pdfstore.local_pdf`` (downloaded first when the remote PDF store is on, with the patient
+    budget ``PATIENT_BUDGET``: no row deadline here, so a slow but healthy link is waited for). No path,
     outside the storage folder, missing (here and in the store), a name no path can hold (a NUL
     character: ``ValueError``, as on master), broken, no page, too big at every tried dpi —
     False (``render_page_images`` turns every drawing failure into ``[]``). Anything else is
@@ -271,7 +272,7 @@ def first_page_renders(file_path: Optional[str]) -> bool:
         return False
     from research_desk.tagger.nodes import extract_pdf
     try:
-        path = pdfstore.local_pdf(file_path)
+        path = pdfstore.local_pdf(file_path, budget=pdfstore.PATIENT_BUDGET)
     except (pdf.PDFNotFound, ValueError):
         return False
     return bool(extract_pdf.render_page_images(path))
@@ -444,7 +445,7 @@ async def run(sb, criteria: Sequence[str], *, dictionary: PublisherDictionary, a
     rows differ from the re-checked rows; any other error propagates.
     """
     rows = await sb.fetch(sql.REQUEUE_CANDIDATES_SQL)
-    # The first-page checks may download PDFs (each up to pdfstore.cache_download_bound_s): in a
+    # The first-page checks may download PDFs (each up to cache_download_bound_s(PATIENT_BUDGET)): in a
     # worker thread, so the event loop (and the DB connection on it) is never blocked.
     selection = await asyncio.to_thread(select, rows, criteria, dictionary)
     report: dict[str, Any] = {

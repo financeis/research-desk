@@ -16,7 +16,9 @@ normalized — some stored names have decomposed (NFD) Hangul and must keep it.
   file in the folder is returned as it is (never checked again); a missing one is
   ``PDFNotFound(FILE_MISSING)`` when off, and downloaded when on (missing in the bucket too →
   ``FILE_MISSING``). Blocking: call it from a thread, not from an event loop. Its download uses
-  the CACHE client and ends, done or failed, within ``cache_download_bound_s()`` (45 s).
+  the CACHE client and ends, done or failed, within the caller's time budget: ``ROW_BUDGET`` (the
+  default, the tagger: 45 s at most) or ``PATIENT_BUDGET`` (the web app, ``tag requeue``: 310 s at
+  most) — ``cache_download_bound_s(budget)``.
 - ``upload_pdf(relative, path)``: one PUT with ``Content-MD5`` when on, nothing when off.
 - ``put_file``, ``download_to``, ``remote_listing``, ``object_name``, ``etag_matches``: what the
   ``pdfs`` commands use (the BULK client: generous timeouts and retries).
@@ -79,24 +81,43 @@ READ_TIMEOUT_S = 60
 MAX_RETRIES = 5
 MAX_POOL_CONNECTIONS = 40
 #
-# CACHE — local_pdf (the tagger, the web, tag requeue): a download must end, done or failed, well
-# inside the tagger's row deadline (PER_ROW_DEADLINE_S, 90 s by default). The tagger gives up a row
-# at its deadline but cannot stop the worker thread, and the process waits for that thread before
-# it exits. Worst case with no byte arriving (cache_download_bound_s):
+# CACHE — local_pdf (the tagger, the web, tag requeue): one client, so a dead link is noticed within
+# seconds whoever asks — connect 5 s, each socket wait 10 s, 1 retry (2 tries). How long a whole
+# download may take is the caller's time budget (DownloadBudget, below): before each body piece
+# (PIECE_BYTES) the download fails once the budget's deadline has passed since it started.
+# Worst case with no byte arriving (cache_download_bound_s(budget)):
 #   get_object until its headers: 2 tries × (connect 5 + first byte 10)              = 30 s
 #     + the one wait between the tries ≤ min(1 × 2⁰, 20) + 5                          =  6 s → 36 s
-#   the body, read in PIECE_BYTES pieces: before each piece the download fails once
-#     CACHE_DEADLINE_S (35 s) has passed since it started; a piece with no byte for 10 s
-#     fails at once                                                                  → 35 + 10 = 45 s
-#   a download ends within max(36, 45) = 45 s, half the row deadline.
+#   the body: the deadline, then one piece that gets no byte for 10 s                → deadline + 10
+#   a download ends within max(36, deadline + 10).
 # Not bounded by this: name lookup (DNS, the system's own timeout) and a server that keeps sending a
-# byte just under every 10 s. A file must come down within CACHE_DEADLINE_S: 80 MB needs about
-# 18 Mbit/s.
+# byte just under every 10 s.
+#
+# ROW_BUDGET (deadline 35 s → 45 s) — the tagger's row pipeline (tagger/nodes/extract_pdf.py): a
+#   download must end, done or failed, well inside the row deadline (PER_ROW_DEADLINE_S, 90 s by
+#   default). The tagger gives up a row at its deadline but cannot stop the worker thread, and the
+#   process waits for that thread before it exits. 45 s is half the row deadline. A file must come
+#   down within 35 s: 80 MB needs about 18 Mbit/s. The default of local_pdf.
+# PATIENT_BUDGET (deadline 300 s → 310 s) — the web app (report PDF, review PDF·preview·pages,
+#   analysis) and tag requeue's first-page check: no row deadline above them, and a large PDF on a
+#   slow but healthy link must still come down (80 MB in 300 s: about 2.1 Mbit/s). The web runs it in
+#   a worker thread, never on the event loop.
 CACHE = "cache"
 CACHE_CONNECT_TIMEOUT_S = 5
 CACHE_READ_TIMEOUT_S = 10
 CACHE_MAX_RETRIES = 1
-CACHE_DEADLINE_S = 35
+
+
+@dataclass(frozen=True)
+class DownloadBudget:
+    """How long one ``local_pdf`` download may take, done or failed (see the comment at CACHE).
+    The CACHE client's socket waits and tries are the same for every budget."""
+    name: str
+    deadline_s: int     # no body piece is read once this has passed since the download started
+
+
+ROW_BUDGET = DownloadBudget("row", 35)
+PATIENT_BUDGET = DownloadBudget("patient", 300)
 #
 # PROBE — check_bucket (the doctor command): one try, connect 5 s, each socket wait 5 s, so a
 # blocked network is a quick answer (about 10 s at most, name lookup aside).
@@ -307,16 +328,19 @@ def object_name(relative: StrPath) -> str:
     return _locate(relative)[1]
 
 
-def local_pdf(relative: StrPath) -> Path:
+def local_pdf(relative: StrPath, *, budget: DownloadBudget = ROW_BUDGET) -> Path:
     """The local path of the PDF at ``relative`` under STORAGE_BASE_DIR; downloaded first when the
     remote store is on and the file is not in the folder yet.
+
+    ``budget``: how long that download may take — ROW_BUDGET (the default: the tagger's row
+    pipeline) or PATIENT_BUDGET (the web app, tag requeue); see the comment at CACHE.
 
     PDFNotFound(NOT_IN_STORAGE): outside the folder or not ``.pdf``. PDFNotFound(FILE_MISSING): not
     in the folder (or a folder of that name) and, with the remote on, not in the bucket either.
     StorageConfigError: a wrong remote setting (checked first, even for a file in the folder).
-    StorageUnavailable: the bucket could not be read, or the download did not end within
-    CACHE_DEADLINE_S (the CACHE client: see cache_download_bound_s). Two threads asking for the same
-    missing file download it once: the second waits, then finds the file.
+    StorageUnavailable: the bucket could not be read, or the download did not end within the
+    budget's deadline (the CACHE client: see cache_download_bound_s). Two threads asking for the
+    same missing file download it once: the second waits, then finds the file.
     """
     from research_desk.core import pdf
 
@@ -331,18 +355,18 @@ def local_pdf(relative: StrPath) -> Path:
             return path
         if path.exists():
             raise pdf.PDFNotFound(pdf.FILE_MISSING)
-        _fetch(remote, name, path, purpose=CACHE)
+        _fetch(remote, name, path, purpose=CACHE, deadline_s=budget.deadline_s)
     return path
 
 
-def cache_download_bound_s() -> float:
-    """The longest a ``local_pdf`` download can take, done or failed, with no byte arriving: the
-    arithmetic in the comment at CACHE above."""
+def cache_download_bound_s(budget: DownloadBudget = ROW_BUDGET) -> float:
+    """The longest a ``local_pdf`` download with ``budget`` can take, done or failed, with no byte
+    arriving: the arithmetic in the comment at CACHE above."""
     tries = CACHE_MAX_RETRIES + 1
     waits = sum(min(2 ** number, _MAX_BACKOFF_S) + _RETRY_AFTER_EXTRA_S
                 for number in range(CACHE_MAX_RETRIES))
     headers = tries * (CACHE_CONNECT_TIMEOUT_S + CACHE_READ_TIMEOUT_S) + waits
-    return max(headers, CACHE_DEADLINE_S + CACHE_READ_TIMEOUT_S)
+    return max(headers, budget.deadline_s + CACHE_READ_TIMEOUT_S)
 
 
 def upload_pdf(relative: StrPath, path: StrPath) -> None:
@@ -547,7 +571,8 @@ def download_to(name: str, target: StrPath) -> int:
     return _fetch(remote, name, target, purpose=BULK)
 
 
-def _fetch(remote: RemoteSettings, name: str, target: Path, *, purpose: str) -> int:
+def _fetch(remote: RemoteSettings, name: str, target: Path, *, purpose: str,
+           deadline_s: Optional[float] = None) -> int:
     """Download into a temporary ``~<12 hex>.part`` beside ``target``, then ``os.replace``.
 
     The size must be the object's ContentLength and, for a single-PUT object, the md5 its ETag.
@@ -555,12 +580,13 @@ def _fetch(remote: RemoteSettings, name: str, target: Path, *, purpose: str) -> 
     refused (Windows: another process holds ``target``) is tried REPLACE_TRIES times; still
     refused, a cache file (CACHE) already there with exactly the downloaded bytes (size and md5)
     is kept — another reader finished the same object first. ``download_to`` (BULK) never keeps a
-    file it did not write. ``purpose``: the client, and for CACHE the CACHE_DEADLINE_S.
+    file it did not write. ``purpose``: the client; ``deadline_s``: the whole download's deadline
+    (None: none — BULK).
     """
     target.parent.mkdir(parents=True, exist_ok=True)
     temp = target.parent / f"~{secrets.token_hex(6)}.part"
     try:
-        size, md5_hex = _download(remote, name, temp, purpose)
+        size, md5_hex = _download(remote, name, temp, purpose, deadline_s)
         try:
             _replace(temp, target)
         except PermissionError:
@@ -596,12 +622,13 @@ def _same_file(path: Path, size: int, md5_hex: str) -> bool:
         return False
 
 
-def _download(remote: RemoteSettings, name: str, temp: Path, purpose: str) -> tuple[int, str]:
-    """Write the object to ``temp``: (its size, its md5 in hex), checked against the response."""
+def _download(remote: RemoteSettings, name: str, temp: Path, purpose: str,
+              deadline: Optional[float]) -> tuple[int, str]:
+    """Write the object to ``temp``: (its size, its md5 in hex), checked against the response;
+    StorageUnavailable(TOO_SLOW) once ``deadline`` seconds (None: no deadline) have passed."""
     from research_desk.core import pdf
 
     started = _clock()
-    deadline = CACHE_DEADLINE_S if purpose == CACHE else None
     client = _client(remote, purpose)
     try:
         response = client.get_object(Bucket=remote.bucket, Key=remote.prefix + name)

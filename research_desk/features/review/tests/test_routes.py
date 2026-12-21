@@ -561,6 +561,35 @@ def test_a_pdf_only_in_the_remote_store_is_downloaded_once_for_pdf_preview_and_p
     assert (storage / '2026' / '1.pdf').read_bytes() == content
 
 
+def test_a_slow_but_healthy_download_gets_the_patient_budget_off_the_event_loop(
+        client, db, storage, monkeypatch, tmp_path):
+    """The tagger's 35 s would fail it; the review waits up to 300 s, in a worker thread."""
+    import asyncio
+    import itertools
+
+    from research_desk.core import pdfstore
+    from research_desk.core.tests.fake_s3 import remote_store
+    bucket = remote_store(monkeypatch)
+    content = make_pdf(tmp_path / 'made' / 'x.pdf', pages=2).read_bytes()
+    bucket.store('pdf/2026/1.pdf', content)
+    on_the_loop = []
+
+    def before_get(key):
+        try:
+            asyncio.get_running_loop()
+            on_the_loop.append(True)
+        except RuntimeError:
+            on_the_loop.append(False)
+
+    bucket.before_get = before_get
+    monkeypatch.setattr(pdfstore, '_clock', itertools.count(0, 40).__next__)   # 40 s a reading
+    db.rows = [waiting(1)]
+
+    assert client.get('/api/review/1/preview').json() == {'page_count': 2, 'preview_pages': 2}
+    assert on_the_loop == [False]
+    assert (storage / '2026' / '1.pdf').read_bytes() == content
+
+
 def test_a_review_pdf_missing_in_the_remote_store_too_is_the_old_404(client, db, storage, monkeypatch):
     from research_desk.core.tests.fake_s3 import remote_store
     remote_store(monkeypatch)

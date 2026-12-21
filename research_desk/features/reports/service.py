@@ -28,7 +28,9 @@ slot, no model key, any report type) and answers the public report with no summa
 come from ``analysis.summaries_for`` (active version, 100 ids per query).
 
 The PDF: ``core.pdfstore.local_pdf`` — a ``.pdf`` inside the storage folder, downloaded first from
-the remote PDF store when that is on and the file is not here yet; the 404 texts are the old ones.
+the remote PDF store when that is on and the file is not here yet, with the patient budget
+(``PATIENT_BUDGET``: up to 300 s, so a large PDF on a slow link still comes down; the handler is a
+plain ``def``, so FastAPI runs it in a worker thread); the 404 texts are the old ones.
 ``.env`` is not read again for it, except once when the store settings look wrong (then the PDF is
 tried once more). A remote store setting still wrong after that is
 ``NotReady("리포트", "PDF 보관소 설정(STORAGE_REMOTE, STORAGE_S3_*)이 올바르지 않습니다")`` (the
@@ -216,10 +218,10 @@ def _local_pdf(file_path: str) -> Path:
     settings look wrong (``StorageConfigError``) is it read once more — values added since the
     start fill the gaps, existing ones win — and the PDF tried once again."""
     try:
-        return pdfstore.local_pdf(file_path)
+        return pdfstore.local_pdf(file_path, budget=pdfstore.PATIENT_BUDGET)
     except pdfstore.StorageConfigError:
         settings.load_env()
-        return pdfstore.local_pdf(file_path)
+        return pdfstore.local_pdf(file_path, budget=pdfstore.PATIENT_BUDGET)
 
 
 def connect() -> ReportStore:

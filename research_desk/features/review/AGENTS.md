@@ -26,7 +26,7 @@
   - 응답은 `{"remaining", "report"}`이고, 대기 행이 없으면 `"report": null`. `skipped`에 숫자가 아닌 값이 있으면 읽기 전에 422.
 - PDF·미리보기·쪽 그림
   - 행은 id로 읽고 상태를 보지 않는다. 행이 없으면 404 `검토할 보고서가 없습니다.`
-  - 파일은 `core.pdfstore.local_pdf`로 찾는다: `STORAGE_BASE_DIR`(기본 `./reports`) 안의 `.pdf`만 내고, 원격 보관소가 켜져 있고 폴더에 없으면 먼저 받아 와 폴더에 둔다. 밖이거나 PDF가 아니면 404 `PDF를 찾을 수 없습니다.`, 폴더에도 보관소에도 없으면 404 `로컬 PDF 파일이 없습니다. 수집 상태를 확인해 주세요.`(리포트 PDF와 같은 문구). 보관소 설정이 틀리면 503 `검토 기능을 지금 쓸 수 없습니다: PDF 보관소 설정(STORAGE_REMOTE, STORAGE_S3_*)이 올바르지 않습니다`(자세한 이유는 로컬 경고 로그에만), 보관소에 닿지 못하면 웹 조립부의 일반 503이다.
+  - 파일은 `core.pdfstore.local_pdf`(예산 `PATIENT_BUDGET`)로 찾는다: `STORAGE_BASE_DIR`(기본 `./reports`) 안의 `.pdf`만 내고, 원격 보관소가 켜져 있고 폴더에 없으면 먼저 받아 와 폴더에 둔다 — 느린 회선의 큰 PDF도 받도록 300초까지 기다린다(주소 함수가 모두 `def`라 FastAPI의 작업 스레드에서 돌고, 이벤트 루프는 막히지 않는다). 밖이거나 PDF가 아니면 404 `PDF를 찾을 수 없습니다.`, 폴더에도 보관소에도 없으면 404 `로컬 PDF 파일이 없습니다. 수집 상태를 확인해 주세요.`(리포트 PDF와 같은 문구). 보관소 설정이 틀리면 503 `검토 기능을 지금 쓸 수 없습니다: PDF 보관소 설정(STORAGE_REMOTE, STORAGE_S3_*)이 올바르지 않습니다`(자세한 이유는 로컬 경고 로그에만), 보관소에 닿지 못하면 웹 조립부의 일반 503이다.
   - 미리보기는 `{"page_count", "preview_pages": min(3, page_count)}`.
   - 쪽 그림은 1~3쪽만, 120dpi PNG, `Cache-Control: private, max-age=300`. 1~3 밖은 아무것도 읽기 전에 404 `미리보기는 첫 3페이지까지 제공됩니다.`, PDF에 없는 쪽은 404 `페이지가 없습니다.`
 - 처리(`POST /api/review/{rid}/action`, 본문 `{"action": "verify"|"oos"|"retag", "reason"}`)

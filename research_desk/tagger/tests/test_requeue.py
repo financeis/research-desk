@@ -1091,6 +1091,21 @@ def test_the_first_page_check_raises_a_cache_write_failure(tagger_env, tmp_path,
         REAL_FIRST_PAGE_RENDERS("2026/05/ok.pdf")
 
 
+def test_the_first_page_check_waits_with_the_patient_budget(tagger_env, tmp_path, monkeypatch):
+    """No row deadline above it: a slow but healthy download (the tagger would give up after 35 s)
+    still decides whether page 1 renders."""
+    import itertools
+
+    from research_desk.core import pdfstore
+    from research_desk.core.tests.fake_s3 import remote_store
+    tagger_env.setenv("STORAGE_BASE_DIR", str(tmp_path / "reports"))
+    bucket = remote_store(tagger_env)
+    make_pdf(tmp_path / "made.pdf")
+    bucket.store("pdf/2026/05/ok.pdf", (tmp_path / "made.pdf").read_bytes())
+    monkeypatch.setattr(pdfstore, "_clock", itertools.count(0, 40).__next__)   # 40 s a reading
+    assert REAL_FIRST_PAGE_RENDERS("2026/05/ok.pdf") is True
+
+
 def test_the_first_page_check_still_says_no_for_a_broken_or_odd_file(tagger_env, tmp_path):
     from research_desk.core.tests.fake_s3 import remote_store
     storage = tmp_path / "reports"

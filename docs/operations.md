@@ -149,7 +149,7 @@
 컨테이너용 `.env`에 꼭 있어야 하는 것:
 - `WEB_AUTH_USERS`. 컨테이너 안의 서버는 모든 주소(`0.0.0.0`)에서 듣기 때문에 로그인이 없으면 켜지지 않는다(종료 코드 4, `docker compose logs web`에 `웹 서버를 켜지 않았습니다. 이유: …`). 이때 재시작 설정 때문에 같은 문장이 간격을 두고 되풀이된다 — `.env`를 고치고 `docker compose up -d`.
 - API 분석 모델. `LLM_MODEL_PHASE2=codex:…`는 컨테이너에 codex CLI가 없어 분석·비교가 "쓸 수 없습니다"가 된다. `gpt-6-luna` 같은 API 모델과 그 키(`OPENAI_API_KEY` 등)를 넣는다.
-- 원격 PDF 보관소(`STORAGE_REMOTE=s3`와 `STORAGE_S3_*`, 위 "원격 PDF 보관소로 옮기기"). 컨테이너에는 PC의 PDF 폴더가 없다. 받아 온 PDF는 볼륨 `pdf-cache`에 캐시로 남는다.
+- 원격 PDF 보관소(`STORAGE_REMOTE=s3`와 `STORAGE_S3_*`, 위 "원격 PDF 보관소로 옮기기"). 컨테이너에는 PC의 PDF 폴더가 없다. 받아 온 PDF는 볼륨 `pdf-cache`에 캐시로 남는다. 웹은 PDF 하나를 받는 데 5분(300초)까지 기다린다(분류기는 35초). 그래도 다 못 받으면 PDF 탭·미리보기·분석이 일반 503(`데이터를 불러오거나 분석하지 못했습니다. 연결 상태를 확인하고 다시 시도해 주세요.`)으로 끝나고 다시 열면 처음부터 받는다 — 더 빠른 회선에서 한 번 열거나, 원본 PDF를 볼륨의 같은 경로(`/data/reports/<file_path>`)에 넣는다(`docs/engineering-notes.md`의 "원격 PDF 보관소를 켰는데 아직 올리지 않은 PDF").
 - `SUPABASE_URL`·`SUPABASE_SERVICE_KEY`. 웹은 DB 직접 연결(`SUPABASE_DB_URL`)을 쓰지 않는다.
 - PC의 `.env`를 그대로 쓰지 말고 컨테이너용을 따로 만드는 편이 낫다: `.env`의 모든 값이 컨테이너 환경에 들어가므로(`docker inspect`로 보인다) 웹에 필요 없는 키(텔레그램·KIS·DB 직접 연결)는 빼 둔다.
 - `WEB_HOST`·`WEB_PORT`·`STORAGE_BASE_DIR`·`FAVORITES_PATH`·`KRX_CSV_PATH`는 `compose.yaml`이 정한다(`.env`보다 우선).

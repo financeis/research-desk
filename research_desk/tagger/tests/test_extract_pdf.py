@@ -574,6 +574,25 @@ def test_a_download_ends_well_inside_the_row_deadline():
     from research_desk.tagger import settings as tagger_settings
 
     assert pdfstore.cache_download_bound_s() <= tagger_settings.DEFAULT_PER_ROW_DEADLINE_S / 2
+    assert pdfstore.cache_download_bound_s(pdfstore.ROW_BUDGET) <= tagger_settings.DEFAULT_PER_ROW_DEADLINE_S / 2
+
+
+@pytest.mark.asyncio
+async def test_the_row_pipeline_keeps_the_tight_download_budget(tagger_env, tmp_path, monkeypatch):
+    """The web app's patient 300 s is not for a row: here a download still fails after 35 s."""
+    import itertools
+
+    from research_desk.core import pdfstore
+    from research_desk.core.pdfstore import StorageUnavailable
+    from research_desk.core.tests.fake_s3 import remote_store
+    tagger_env.setenv("STORAGE_BASE_DIR", str(tmp_path / "reports"))
+    bucket = remote_store(tagger_env)
+    _make_pdf(tmp_path / "made.pdf", ["키움증권 리서치센터\n분석가: 홍길동"])
+    bucket.store("pdf/1_x.pdf", (tmp_path / "made.pdf").read_bytes())
+    monkeypatch.setattr(pdfstore, "_clock", itertools.count(0, 40).__next__)   # 40 s a reading
+    with pytest.raises(StorageUnavailable) as exc:
+        await extract_pdf({"file_path": "1_x.pdf"})
+    assert pdfstore.TOO_SLOW.format(seconds=35) in str(exc.value)
 
 
 @pytest.mark.asyncio
