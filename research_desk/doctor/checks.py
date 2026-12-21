@@ -66,6 +66,7 @@ WRONG_KIND_OF_KEY = ('서비스 키 자리에 다른 종류의 키가 들어 있
                      'service_role 키(또는 secret 키)를 넣으세요')
 AI_KEYS = ('OPENAI_API_KEY', 'ANTHROPIC_API_KEY')
 ANALYSIS_ROLE = 'PHASE2'   # LLM_MODEL_PHASE2: the web app's analysis and comparison model
+DEFAULT_ANALYSIS_MODEL = 'gpt-6-luna'   # features.analysis.settings.DEFAULT_MODEL (a test keeps them equal)
 TELEGRAM_SETTINGS = ('TELEGRAM_API_ID', 'TELEGRAM_API_HASH', 'TELEGRAM_CHANNEL')
 KIS_KEYS = ('KIS_APP_KEY', 'KIS_APP_SECRET')
 NETWORK_HINT = '네트워크가 막혔는지는 scripts/check-network.ps1로 볼 수 있습니다'
@@ -285,24 +286,26 @@ def check_favorites(profile: str, env_file: bool) -> Outcome:
 def check_ai_keys(profile: str, env_file: bool) -> Outcome:
     present = [name for name in AI_KEYS if _value(name)]
     if profile == WEB:
-        model = settings.model_name(ANALYSIS_ROLE, '').strip()
-        if model and llm.is_codex(model):
+        # The analysis feature's model: LLM_MODEL_PHASE2, else its default (an API model).
+        model = settings.model_name(ANALYSIS_ROLE, DEFAULT_ANALYSIS_MODEL).strip() or DEFAULT_ANALYSIS_MODEL
+        if llm.is_codex(model):
             return PROBLEM, (f'분석 모델(LLM_MODEL_PHASE2)이 {model}입니다. 컨테이너에는 codex CLI가 없으니 '
                              'API 모델(예: gpt-6-luna)로 바꾸고 그 키를 넣으세요')
-        needed = llm.api_key_env(model) if model else None
-        if needed and not _value(needed):
+        needed = llm.api_key_env(model)
+        if not _value(needed):
             return PROBLEM, f'분석 모델 {model}에 필요한 {needed}가 없습니다. 분석·비교 버튼을 쓰려면 넣으세요'
     if present:
         return OK, f'{", ".join(present)} 있음'
-    if profile == WEB:
-        return PROBLEM, 'AI 키가 없습니다. 분석·비교 버튼을 쓰려면 OPENAI_API_KEY(또는 ANTHROPIC_API_KEY)를 넣으세요'
     return PROBLEM, ('AI 키(OPENAI_API_KEY, ANTHROPIC_API_KEY)가 없습니다. 쓰는 모델의 키를 넣으세요'
                      '(codex: 모델만 쓰면 괜찮습니다)')
 
 
 def session_file() -> Path:
-    """The Telegram session file ``collect`` uses (Telethon adds ``.session``)."""
-    name = settings.optional('TELEGRAM_SESSION_NAME', DEFAULT_SESSION_NAME)
+    """The Telegram session file ``collect`` uses (Telethon adds ``.session``). A blank
+    ``TELEGRAM_SESSION_NAME`` is the default name; any other value is used as it is."""
+    name = settings.optional('TELEGRAM_SESSION_NAME')
+    if name is None or not name.strip():
+        name = DEFAULT_SESSION_NAME
     base = str(SESSIONS_DIR / name)
     return Path(base if base.endswith(SESSION_EXTENSION) else base + SESSION_EXTENSION)
 

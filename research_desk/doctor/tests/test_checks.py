@@ -526,11 +526,31 @@ def test_in_a_container_the_analysis_models_key_must_be_there(healthy, monkeypat
     assert result.detail == '분석 모델 claude-sonnet-5-5에 필요한 ANTHROPIC_API_KEY가 없습니다. 분석·비교 버튼을 쓰려면 넣으세요'
     monkeypatch.delenv('OPENAI_API_KEY')
     monkeypatch.delenv('OPENAI_MODEL_PHASE2')
+    result = one('ai_keys', 'web')   # no key at all: the default model's key is named
+    assert result.status == PROBLEM
+    assert result.detail == '분석 모델 gpt-6-luna에 필요한 OPENAI_API_KEY가 없습니다. 분석·비교 버튼을 쓰려면 넣으세요'
+
+
+@pytest.mark.parametrize('blank', [None, ''])
+def test_in_a_container_the_default_analysis_models_key_must_be_there(healthy, monkeypatch, blank):
+    """LLM_MODEL_PHASE2 unset or empty: the analysis feature uses its default model (gpt-6-luna,
+    an OpenAI model), so ANTHROPIC_API_KEY alone does not make the analysis buttons work."""
+    if blank is not None:
+        monkeypatch.setenv('LLM_MODEL_PHASE2', blank)
+    monkeypatch.delenv('OPENAI_API_KEY')
     result = one('ai_keys', 'web')
-    assert result.status == PROBLEM and result.detail.startswith('AI 키가 없습니다.')
+    assert result.status == PROBLEM
+    assert result.detail == '분석 모델 gpt-6-luna에 필요한 OPENAI_API_KEY가 없습니다. 분석·비교 버튼을 쓰려면 넣으세요'
+    assert one('ai_keys', 'full').detail == 'ANTHROPIC_API_KEY 있음'   # the PC: any key, as before
 
 
 # ── Telegram, KIS, codex, git ────────────────────────────────────────────────
+
+@pytest.mark.parametrize('blank', ['', '   '])
+def test_a_blank_session_name_means_the_default_session_file(healthy, monkeypatch, blank):
+    monkeypatch.setenv('TELEGRAM_SESSION_NAME', blank)
+    assert one('telegram').detail == 'API 값 3개와 세션 파일(sessions/samstudy.session) 있음'
+
 
 def test_telegram_needs_its_values_and_the_session_file(healthy, monkeypatch, tmp_path):
     assert one('telegram').detail == 'API 값 3개와 세션 파일(sessions/samstudy.session) 있음'

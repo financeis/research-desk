@@ -14,7 +14,8 @@ import time.
   ``Config error: PDF 보관소 설정 오류: …`` and exits 1.
 - Optional: TELEGRAM_CHANNEL_ID (numeric id for Telegram fetches; DB rows keep
   the TELEGRAM_CHANNEL label), TELEGRAM_SESSION_NAME (samstudy → session file
-  ``sessions/<name>``, relative to the current folder), STORAGE_BASE_DIR
+  ``sessions/<name>``, relative to the current folder; a blank value is the
+  default, any other value is used as it is), STORAGE_BASE_DIR
   (./reports), INITIAL_CUTOFF_DAYS (30), MAX_CONCURRENT_DOWNLOADS (4),
   LOG_LEVEL (INFO).
 """
@@ -68,7 +69,9 @@ def load_config() -> Config:
     """
     core_settings.load_env()
 
-    session_name = core_settings.optional('TELEGRAM_SESSION_NAME', DEFAULT_SESSION_NAME)
+    session_name = core_settings.optional('TELEGRAM_SESSION_NAME')
+    if session_name is None or not session_name.strip():   # unset, or left empty in .env
+        session_name = DEFAULT_SESSION_NAME
 
     config = Config(
         telegram_api_id=int(core_settings.required('TELEGRAM_API_ID')),

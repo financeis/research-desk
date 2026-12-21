@@ -71,6 +71,19 @@ def test_load_config_optional_overrides(required_env, clean_env):
     assert cfg.log_level == 'DEBUG'
 
 
+@pytest.mark.parametrize('value', ['', '   ', '\t'])
+def test_a_blank_session_name_means_the_default_session(required_env, clean_env, value):
+    """``TELEGRAM_SESSION_NAME=`` left empty in .env is the default, not ``sessions/.session``."""
+    clean_env.setenv('TELEGRAM_SESSION_NAME', value)
+    assert load_config().telegram_session_path == Path('sessions') / 'samstudy'
+
+
+@pytest.mark.parametrize('value', ['mysess', ' mysess ', 'my sess', 'mysess.session', 'sub/mysess'])
+def test_a_session_name_that_is_not_blank_is_used_as_it_is(required_env, clean_env, value):
+    clean_env.setenv('TELEGRAM_SESSION_NAME', value)
+    assert load_config().telegram_session_path == Path('sessions') / value
+
+
 def test_load_config_max_concurrent_downloads_default(required_env):
     cfg = load_config()
 

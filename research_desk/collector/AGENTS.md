@@ -4,7 +4,7 @@
 
 - `collect` 명령. `cli.register(subparsers)`가 입구에 붙이고, `args.func`(`cli.collect`)가 종료 코드를 돌려준다. 옵션은 `--cutoff-days N`·`--backfill-days N`(같이 쓰면 argparse가 2로 끝냄), `--dry-run`, `-v/--verbose`.
 - `pdfs audit | push | verify` 명령(`archive.py`). `cli.register_pdfs(subparsers)`가 입구에 붙이고, `args.func`(`cli.pdfs_command`)가 `archive`를 그때 불러 `archive.main(args)`의 종료 코드를 돌려준다. 모은 PDF(저장 폴더)를 원격 PDF 보관소로 옮기고(`push`), DB 행과 폴더(`audit`)·보관소(`verify`)를 맞춰 본다. 아래 "`pdfs` 명령".
-- 텔레그램 접속(Telethon)과 로그인 세션 파일 `sessions/<TELEGRAM_SESSION_NAME>.session`(기본 이름 `samstudy`).
+- 텔레그램 접속(Telethon)과 로그인 세션 파일 `sessions/<TELEGRAM_SESSION_NAME>.session`(기본 이름 `samstudy` — 설정이 비어 있거나 빈칸뿐이어도 기본 이름, 그 밖의 값은 적힌 그대로).
 - PDF 파일: `STORAGE_BASE_DIR`(기본 `./reports`) 아래 `<메시지 번호>_<정리한 원래 이름>`. 원격 PDF 보관소가 켜져 있으면(`STORAGE_REMOTE=s3`) 같은 파일을 보관소에도 올린다(`Storage.upload_pdf` → `core.pdfstore.upload_pdf`, 이름은 `<STORAGE_S3_PREFIX><file_path>`).
 - `reports` 표의 수집 몫: 새 행 쓰기, 채널 라벨별로 이미 받은 메시지 번호 전체와 가장 큰 번호 읽기, `pdfs`가 쓰는 모든 행의 파일 칸(`id`, `file_path`, `file_size_bytes`, `file_hash_sha256`) 읽기.
 - `failed_attempts` 표 전부(주인은 이 칸뿐): 실패 기록, 다음 실행의 재시도, 정리.

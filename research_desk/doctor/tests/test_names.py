@@ -15,6 +15,7 @@ import research_desk
 from research_desk.collector import settings as collector_settings
 from research_desk.core import llm
 from research_desk.doctor import checks, names
+from research_desk.features.analysis import settings as analysis_settings
 from research_desk.features.companies import settings as companies_settings
 from research_desk.tests.architecture_rules import TABLE_OWNERS
 from research_desk.web import app as web_app
@@ -119,6 +120,29 @@ def test_the_session_file_is_the_collectors(monkeypatch):
     assert checks.session_file() == Path('sessions/samstudy.session')
     monkeypatch.setenv('TELEGRAM_SESSION_NAME', 'desk')
     assert checks.session_file() == Path('sessions/desk.session')
+
+
+@pytest.mark.parametrize('value', [None, '', '   ', 'desk', ' desk ', 'desk.session'])
+def test_the_session_file_is_the_one_collect_opens(monkeypatch, value):
+    """``collect``'s own settings, then Telethon's rule (``.session`` added unless already there)."""
+    for name, fake in {'TELEGRAM_API_ID': '12345', 'TELEGRAM_API_HASH': 'fake-hash-0000',
+                       'TELEGRAM_CHANNEL': 'fake_channel', 'SUPABASE_URL': 'https://fake.supabase.co',
+                       'SUPABASE_SERVICE_KEY': 'fake-service-key-0000'}.items():
+        monkeypatch.setenv(name, fake)
+    for name in ('STORAGE_REMOTE', 'TELEGRAM_CHANNEL_ID', 'INITIAL_CUTOFF_DAYS', 'MAX_CONCURRENT_DOWNLOADS'):
+        monkeypatch.delenv(name, raising=False)
+    if value is None:
+        monkeypatch.delenv('TELEGRAM_SESSION_NAME', raising=False)
+    else:
+        monkeypatch.setenv('TELEGRAM_SESSION_NAME', value)
+    opened = str(collector_settings.load_config().telegram_session_path)
+    if not opened.endswith(checks.SESSION_EXTENSION):
+        opened += checks.SESSION_EXTENSION
+    assert checks.session_file() == Path(opened)
+
+
+def test_the_default_analysis_model_is_the_analysis_features():
+    assert checks.DEFAULT_ANALYSIS_MODEL == analysis_settings.DEFAULT_MODEL
 
 
 @pytest.mark.parametrize('value', [None, '', '   ', '~/desk/favorites.json', '  ~/desk/favorites.json\t',

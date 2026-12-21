@@ -285,7 +285,7 @@ python -m research_desk peers inspect
 | `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` | collect | 필수 | my.telegram.org에서 받은 앱 값 |
 | `TELEGRAM_CHANNEL` | collect | 필수 | 채널 사용자 이름. DB의 채널 라벨(`chat_username`)이 된다 — 바꾸면 기존 행과 다른 채널로 취급돼 중복 수집된다 |
 | `TELEGRAM_CHANNEL_ID` | collect | 선택 | 있으면 텔레그램 조회에만 이 숫자 ID를 쓴다(라벨은 그대로 `TELEGRAM_CHANNEL`) |
-| `TELEGRAM_SESSION_NAME` | collect | `samstudy` | 세션 파일 `sessions/<이름>.session` |
+| `TELEGRAM_SESSION_NAME` | collect | `samstudy` | 세션 파일 `sessions/<이름>.session`. `TELEGRAM_SESSION_NAME=`처럼 비워 두거나 빈칸만 있으면 기본 이름(`samstudy`)을 쓴다. 다른 값은 적힌 그대로 쓴다 |
 | `INITIAL_CUTOFF_DAYS` | collect | 30 | DB가 비어 있을 때 첫 실행이 거슬러 가는 날 수 |
 | `MAX_CONCURRENT_DOWNLOADS` | collect | 4 | 동시 다운로드 수. 재시도와 새 수집이 한 한도를 나눠 쓴다. FloodWait 경고가 없을 때 백필에서 8까지 |
 | `LOG_LEVEL` | collect | INFO | `-v`면 DEBUG |

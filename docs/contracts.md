@@ -246,8 +246,8 @@
 | `frontend` | 화면 빌드 | 필수 | 필수 | `frontend/dist/index.html`(파일)과 `frontend/dist/assets`(폴더)가 둘 다 있는지 — 웹 서버가 켜지고 화면을 내주는 데 둘 다 필요하다(`assets`가 없으면 `web`이 켜지다 멈춘다) |
 | `web_start` | 웹 시작 규칙 | 필수 | 필수 | `web` 명령과 같은 규칙으로 서버가 켜질지(로그인 없이 바깥에 열리면 `문제`, 이유는 `web`의 문구 그대로) |
 | `favorites` | 관심 기업 파일 | 필수 | 필수 | 웹앱과 같은 규칙으로 정한 관심 기업 파일 자리(`FAVORITES_PATH`, 앞뒤 빈칸 무시, 없으면 홈 폴더의 `.review_viewer/favorites.json`)가 폴더면 `문제`(기업 목록이 503이 된다). 파일이 있거나 아직 없으면 정상(열지 않는다) |
-| `ai_keys` | AI 키 | 선택 | 선택 | `OPENAI_API_KEY`·`ANTHROPIC_API_KEY` 중 있는 것. web은 분석 모델(`LLM_MODEL_PHASE2`)이 `codex:`이거나 그 모델의 키가 없으면 `문제` |
-| `telegram` | 텔레그램 | 선택 | - | `TELEGRAM_API_ID`(숫자)·`TELEGRAM_API_HASH`·`TELEGRAM_CHANNEL`과 세션 파일 `sessions/<TELEGRAM_SESSION_NAME, 기본 samstudy>.session`이 있는지(열지 않는다) |
+| `ai_keys` | AI 키 | 선택 | 선택 | `OPENAI_API_KEY`·`ANTHROPIC_API_KEY` 중 있는 것. web은 분석 모델(`LLM_MODEL_PHASE2`, 비어 있으면 분석 기능의 기본 모델 `gpt-6-luna`)이 `codex:`이거나 그 모델의 키가 없으면 `문제` |
+| `telegram` | 텔레그램 | 선택 | - | `TELEGRAM_API_ID`(숫자)·`TELEGRAM_API_HASH`·`TELEGRAM_CHANNEL`과 세션 파일 `sessions/<TELEGRAM_SESSION_NAME, 비어 있으면 samstudy>.session`이 있는지(열지 않는다) |
 | `kis` | KIS 키 | 선택 | - | `KIS_APP_KEY`·`KIS_APP_SECRET`이 있는지(`KIS_TOKEN_CACHE`가 없으면 알림 한마디) |
 | `codex` | codex CLI | 선택 | - | `CODEX_BIN`이 가리키는 것, 없으면 PATH의 `codex` |
 | `git_hooks` | git 커밋 검사 | 선택 | - | git으로 받은 폴더일 때만 `git config --get core.hooksPath`가 `.githooks`인지(5초). 아니면 `건너뜀` |

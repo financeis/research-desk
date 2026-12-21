@@ -28,7 +28,7 @@
 ## 이 칸의 방식
 
 - 점검 하나 = `check_<이름>(profile, env_file) -> (상태, 한 줄)` 함수 하나 + `CHECKS`의 한 줄(키, 한국어 항목 이름, full·web에서의 필요). 순서가 출력 순서다. 새 점검을 더하면 `docs/contracts.md`의 "`doctor` 보고" 표와 `docs/operations.md`의 "설치 점검"도 고친다.
-- 다른 칸에서 베낀 작은 사실 넷은 테스트가 원본과 같은지 본다(`tests/test_names.py`): 화면 빌드 경로(`web.app.DEFAULT_DIST`와 그 아래 `assets` 폴더 — 점검이 정상인 것과 실제 웹 앱이 그 폴더로 켜져 화면을 내주는 것이 같은지 폴더 모양마다 본다), 관심 기업 파일 자리(`features.companies.settings.favorites_path`: `FAVORITES_PATH` 앞뒤 빈칸 무시·`~` 풀기, 없으면 홈 폴더의 `.review_viewer/favorites.json`), 텔레그램 세션 파일(`collector.settings`의 `sessions/<이름>` + Telethon의 `.session`), codex 찾기(`core.llm`: `CODEX_BIN`, 없으면 PATH의 `codex`).
+- 다른 칸에서 베낀 작은 사실 다섯은 테스트가 원본과 같은지 본다(`tests/test_names.py`): 화면 빌드 경로(`web.app.DEFAULT_DIST`와 그 아래 `assets` 폴더 — 점검이 정상인 것과 실제 웹 앱이 그 폴더로 켜져 화면을 내주는 것이 같은지 폴더 모양마다 본다), 관심 기업 파일 자리(`features.companies.settings.favorites_path`: `FAVORITES_PATH` 앞뒤 빈칸 무시·`~` 풀기, 없으면 홈 폴더의 `.review_viewer/favorites.json`), 텔레그램 세션 파일(`collector.settings`의 `sessions/<이름>` + Telethon의 `.session`, 이름이 비어 있으면 기본 이름 — `collect`가 여는 파일과 같은지 값마다 본다), 분석 기능의 기본 모델(`features.analysis.settings.DEFAULT_MODEL` — `LLM_MODEL_PHASE2`가 없을 때 web의 `ai_keys`가 그 모델의 키를 찾는다), codex 찾기(`core.llm`: `CODEX_BIN`, 없으면 PATH의 `codex`).
 - 새 마이그레이션이 표나 DB 함수를 만들면 `names.py`에 더한다. 안 더하면 `tests/test_names.py`가 실패한다(구조 검사의 `TABLE_OWNERS`와 `migrations/*.sql`의 `create table`·`create function`과 맞춰 본다).
 
 ## 테스트
