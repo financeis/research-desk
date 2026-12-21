@@ -136,6 +136,7 @@ git이 나르지 않는 것 가운데 **비밀 값이 아닌 것**만 zip 파일
    STORAGE_BASE_DIR=./reports-rehearsal
    FAVORITES_PATH=./favorites-rehearsal.json
    ```
+   그리고 빈 저장 폴더를 만든다: `mkdir reports-rehearsal` (없으면 `doctor`의 PDF 보관소 줄이 "문제"로 나온다).
 3. `.venv\Scripts\python.exe -m pytest` (전체 테스트), `.venv\Scripts\python.exe -m research_desk doctor`, `.venv\Scripts\python.exe -m research_desk pdfs verify --sample 20`.
 4. 웹앱을 켜고(`.venv\Scripts\python.exe -m research_desk web`) 리포트 PDF 하나를 연다 — 빈 `reports-rehearsal` 폴더에 그 파일이 받아져야 한다. 검토 승인·분석 실행 같은 쓰기는 누르지 않는다.
 5. 분류는 저장하지 않는 시험으로만: `.venv\Scripts\python.exe -m research_desk tag run --batch-size 2 --dry-run`.
@@ -153,6 +154,7 @@ python -m venv .venv                                            # 파이썬 3.11
 .venv\Scripts\python.exe -m pip install -r requirements-dev.txt -c constraints.txt   # 시험한 것과 같은 버전으로
 git config core.hooksPath .githooks                             # 커밋 검사 켜기
 copy .env.example .env                                          # 값 채우기(5단계)
+mkdir reports                                                   # PDF 저장 폴더(보관소의 캐시). STORAGE_BASE_DIR를 바꿨으면 그 폴더
 npm --prefix frontend ci                                        # Node.js 22.12 이상(또는 20.19 이상)
 npm --prefix frontend run build
 .venv\Scripts\python.exe -m research_desk doctor                # 빠진 것 알려 줌. 웹앱만 쓸 PC면 --profile web
