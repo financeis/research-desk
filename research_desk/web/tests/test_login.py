@@ -14,6 +14,11 @@
 - scrypt runs in a worker thread, never on the event loop thread, at most 4 at once.
 - The login runs before the origin and host checks: without credentials anything is 401, with
   them the old 403 / 400 answers come back.
+- A request the browser marks ``Sec-Fetch-Site: cross-site`` is 403 before the login (even with a
+  right password, and without any check) unless it is a top-level move to a page (GET, mode
+  ``navigate``, destination ``document`` or none) — an image, a frame, a fetch, a form of another
+  site's page is refused; same-origin, same-site, ``none`` and no header are left to the login;
+  ``/api/health`` stays open; without login nothing of this applies.
 - A logged-in request other than GET / HEAD / OPTIONS leaves one audit line with the name, the
   method and the path; a wrong password leaves one with the name; neither holds the password or
   the header.
@@ -340,6 +345,67 @@ def test_the_login_runs_before_the_origin_and_host_checks(login_app):
     assert (own.status_code, own.json()) == (409, UNDO_UNKNOWN)
     classes = [middleware.cls for middleware in login_app.user_middleware]
     assert classes[0] is BasicLogin and classes.count(BasicLogin) == 1   # the outermost
+
+
+# ── requests another site's page sends ───────────────────────────────────────
+
+IMAGE = {'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'no-cors', 'Sec-Fetch-Dest': 'image'}
+NAVIGATE = {'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document'}
+
+
+@pytest.mark.parametrize('method,address,headers', [
+    ('GET', '/api/review/1/pages/1', IMAGE),
+    ('GET', '/api/reports/1/pdf', IMAGE | {'Sec-Fetch-Dest': 'iframe', 'Sec-Fetch-Mode': 'navigate'}),
+    ('GET', '/api/workspace', {'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'cors'}),
+    ('GET', '/assets/app.js', {'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'no-cors'}),
+    ('GET', '/', {'Sec-Fetch-Site': 'Cross-Site'}),
+    ('POST', UNDO, NAVIGATE),                                      # a form of another site
+    ('POST', UNDO, {'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'cors'}),
+    ('HEAD', '/', NAVIGATE),
+])
+def test_a_cross_site_request_is_403_before_the_login_even_with_it(login_app, checks, method, address,
+                                                                  headers):
+    with TestClient(login_app) as client:
+        response = client.request(method, address, headers=headers | basic('kim', PASSWORD))
+    assert response.status_code == 403
+    if method != 'HEAD':
+        assert response.json() == FORBIDDEN
+    assert checks == []   # refused before any check
+
+
+def test_a_cross_site_move_to_a_page_still_logs_in(login_app):
+    without_dest = {'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'navigate'}
+    with TestClient(login_app) as client:
+        asked = client.get('/', headers=NAVIGATE)
+        opened = client.get('/', headers=NAVIGATE | basic('kim', PASSWORD))
+        pdf_link = client.get('/api/reports/1/pdf', headers=NAVIGATE)
+        older_browser = client.get('/', headers=without_dest | basic('kim', PASSWORD))
+    assert (asked.status_code, asked.headers['www-authenticate']) == (401, CHALLENGE)
+    assert (opened.status_code, opened.content) == (200, INDEX_HTML)
+    assert pdf_link.status_code == 401   # opened from a link: the login decides
+    assert older_browser.status_code == 200
+
+
+@pytest.mark.parametrize('site', ['same-origin', 'same-site', 'none', None])
+def test_other_requests_are_left_to_the_login(login_app, site):
+    headers = {'Sec-Fetch-Mode': 'no-cors', 'Sec-Fetch-Dest': 'image'}
+    if site:
+        headers['Sec-Fetch-Site'] = site
+    with TestClient(login_app) as client:
+        assert client.get('/assets/app.js', headers=headers).status_code == 401
+        assert client.get('/assets/app.js', headers=headers | basic('kim', PASSWORD)).content == APP_JS
+        assert client.post(UNDO, headers=headers | basic('kim', PASSWORD)).json() == UNDO_UNKNOWN
+
+
+def test_health_is_open_to_another_site_too(login_app):
+    with TestClient(login_app) as client:
+        assert client.get('/api/health', headers=IMAGE).json() == {'status': 'ok'}
+
+
+def test_without_login_another_sites_reads_are_not_refused(app):
+    with TestClient(app) as client:
+        assert client.get('/assets/app.js', headers=IMAGE).content == APP_JS
+        assert client.get('/api/health', headers=IMAGE).status_code == 200
 
 
 # ── the audit lines ──────────────────────────────────────────────────────────

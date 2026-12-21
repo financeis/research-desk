@@ -8,15 +8,21 @@ happens in the features. The common devices are the old app's (langgraph_tagger/
 - Hosts: only ``127.0.0.1``, ``localhost`` and ``testserver`` (anything else: 400).
 - Origins: a request other than GET / HEAD / OPTIONS whose ``Origin`` is not ``127.0.0.1:8520``,
   ``localhost:8520``, ``127.0.0.1:5173`` or ``localhost:5173`` → 403 ``허용되지 않은 요청입니다.``.
-  The host check is added first and the origin check second, as before, so the origin check
-  still runs first.
+  These own pages are compared as ``host:port``, the scheme not looked at (as before); an origin
+  added with ``added_origins`` (``WEB_ALLOWED_ORIGINS``) is compared scheme, host and port
+  (``access.origin_key``). The host check is added first and the origin check second, as before,
+  so the origin check still runs first.
 - A feature that cannot prepare raises ``core.settings.NotReady`` → 503 ``{"detail": "<기능 이름>
   기능을 지금 쓸 수 없습니다: <이유>"}`` and one warning line in the local log (the reason holds
   no path, key or traceback), so only that feature's addresses stop.
 - Any other unexpected error → logged with its traceback, 503 with a fixed sentence.
 
 Login (``users``, the parsed ``WEB_AUTH_USERS``; none by default): ``BasicLogin``, HTTP Basic over
-every address but ``/api/health`` (the screen files too), added last so it runs first. Without a
+every address but ``/api/health`` (the screen files too), added last so it runs first. First, a
+request the browser marks ``Sec-Fetch-Site: cross-site`` is 403 ``허용되지 않은 요청입니다.``
+unless it is a top-level move to a page (GET with ``Sec-Fetch-Mode: navigate`` and
+``Sec-Fetch-Dest: document`` or none): another site's image tag, frame or script would otherwise
+ride on the saved login (to pull PDFs one by one, say). Without a
 known name and its password: 401 ``{"detail": "인증이 필요합니다."}`` with ``WWW-Authenticate:
 Basic realm="Research Desk", charset="UTF-8"``. A password is checked with scrypt
 (``access.verify``) in a worker thread, at most ``LOGIN_SLOTS`` (4) at once; an unknown name is
@@ -56,7 +62,7 @@ import secrets
 from collections import OrderedDict
 from pathlib import Path
 from types import ModuleType
-from typing import Mapping, Optional, Union
+from typing import Collection, Mapping, Optional, Union
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
@@ -102,18 +108,44 @@ DEFAULT_DIST = Path(__file__).resolve().parents[2] / 'frontend' / 'dist'
 PathLike = Union[str, os.PathLike]
 
 
-async def local_writes(request: Request, call_next):
-    """Refuse a write from a page of another origin (403)."""
-    if request.method not in SAFE_METHODS:
-        origin = request.headers.get('origin')
-        if origin and urlparse(origin).netloc not in ALLOWED_ORIGINS:
-            return JSONResponse({'detail': FORBIDDEN}, status_code=403)
-    return await call_next(request)
+def origin_check(own_origins: Collection[str], added_origins: Collection[access.Origin]):
+    """The origin check: refuse a write (403) whose ``Origin`` is neither one of ``own_origins``
+    (``host:port``, the scheme not looked at — the loopback pages) nor one of ``added_origins``
+    (``access.origin_key`` keys: scheme, host and port all compared)."""
+    own, added = frozenset(own_origins), frozenset(added_origins)
+
+    def allowed(origin: str) -> bool:
+        return urlparse(origin).netloc in own or (bool(added) and access.origin_key(origin) in added)
+
+    async def local_writes(request: Request, call_next):
+        """Refuse a write from a page of another origin (403)."""
+        if request.method not in SAFE_METHODS:
+            origin = request.headers.get('origin')
+            if origin and not allowed(origin):
+                return JSONResponse({'detail': FORBIDDEN}, status_code=403)
+        return await call_next(request)
+
+    return local_writes
 
 
 def _printable(text: str) -> str:
     """``text`` for one log line: control characters (a decoded ``%0A`` in a path) become ``?``."""
     return ''.join(char if char.isprintable() else '?' for char in text)
+
+
+def _cross_site(method: str, headers: Headers) -> bool:
+    """A request the browser marks as sent by another site (``Sec-Fetch-Site: cross-site``) that
+    is not a top-level move to a page (a GET with ``Sec-Fetch-Mode: navigate`` whose
+    ``Sec-Fetch-Dest`` is ``document`` or absent): an image, a script, a fetch, a frame or a form
+    of another site's page, which the browser would send with the saved login."""
+    def value(name: str) -> str:
+        return headers.get(name, '').strip().lower()
+
+    if value('sec-fetch-site') != 'cross-site':
+        return False
+    top_level = method == 'GET' and value('sec-fetch-mode') == 'navigate' \
+        and value('sec-fetch-dest') in ('document', '')
+    return not top_level
 
 
 async def _pause_after_failure(seconds: float) -> None:
@@ -144,6 +176,9 @@ class BasicLogin:
             await self.app(scope, receive, send)
             return
         headers = Headers(scope=scope)
+        if _cross_site(scope['method'], headers):
+            await JSONResponse({'detail': FORBIDDEN}, status_code=403)(scope, receive, send)
+            return
         name = await self._login(headers.get('authorization'), scope)
         if name is None:
             response = JSONResponse({'detail': UNAUTHORIZED}, status_code=401,
@@ -218,15 +253,17 @@ def feature_router(feature: ModuleType) -> APIRouter:
 
 
 def create_app(dist: Optional[PathLike] = None, *,
+               added_origins: Collection[access.Origin] = (),
                users: Optional[Mapping[str, access.PasswordHash]] = None) -> FastAPI:
     """The web app: common devices, error answers, ``/api/health``, the features in ``FEATURES``
     order (each by ``feature_router``), then the screen files from ``dist`` (default
-    ``DEFAULT_DIST``). With ``users`` (name → hash, not empty) the login runs first; without, the
+    ``DEFAULT_DIST``). ``added_origins`` (``access.origin_key`` keys) may write besides the own
+    pages. With ``users`` (name → hash, not empty) the login runs first; without any of these the
     app is the one of ``create_app()``. Reads no setting: the ``web`` command passes them in."""
     dist = Path(dist) if dist is not None else DEFAULT_DIST
     app = FastAPI(title=TITLE, docs_url=None, redoc_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
-    app.middleware('http')(local_writes)
+    app.middleware('http')(origin_check(ALLOWED_ORIGINS, added_origins))
     if users:
         app.add_middleware(BasicLogin, users=users)   # added last: runs first
     app.exception_handler(NotReady)(not_ready)

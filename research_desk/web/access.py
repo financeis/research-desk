@@ -14,6 +14,12 @@ Standard library only, and no FastAPI: the ``web`` command reads this before it 
   bad item with a Korean reason that names its position, never its hash.
 - ``basic_credentials(header)``: the ``(name, password)`` of an ``Authorization: Basic …`` header
   (UTF-8, as the challenge asks), or None when it is not one.
+- ``origin_key(text)``: an origin ``scheme://host[:port]`` as ``(scheme, host, port)`` — scheme and
+  host in lower case, the default port (http 80, https 443) filled in, an IPv6 host without its
+  brackets — or None when it is not one (another scheme, a path, a query, a user, ``null``). Both
+  the added origins of ``WEB_ALLOWED_ORIGINS`` and a request's ``Origin`` go through it, so they
+  compare scheme and all: ``https://desk.example.com`` is not ``http://desk.example.com``, and is
+  ``https://desk.example.com:443``.
 """
 from __future__ import annotations
 
@@ -25,6 +31,7 @@ import re
 import secrets
 from dataclasses import dataclass
 from typing import Optional
+from urllib.parse import urlsplit
 
 SCRYPT_N = 16384
 SCRYPT_R = 8
@@ -133,3 +140,25 @@ def basic_credentials(header: str) -> Optional[tuple[str, str]]:
     if not colon:
         return None
     return name, password
+
+
+DEFAULT_PORTS = {'http': 80, 'https': 443}
+Origin = tuple[str, str, int]
+
+
+def origin_key(text: str) -> Optional[Origin]:
+    """``(scheme, host, port)`` of an origin ``http(s)://host[:port]`` (a ``/`` alone after it is
+    allowed), or None when ``text`` is anything else."""
+    try:
+        parts = urlsplit(text.strip())
+        port = parts.port
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    if scheme not in DEFAULT_PORTS or not parts.hostname:
+        return None
+    if parts.username is not None or parts.path not in ('', '/') or parts.query or parts.fragment:
+        return None
+    if '*' in parts.hostname:
+        return None
+    return scheme, parts.hostname, DEFAULT_PORTS[scheme] if port is None else port

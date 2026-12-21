@@ -146,3 +146,31 @@ def test_basic_credentials(header, expected):
 ])
 def test_anything_else_is_not_credentials(header):
     assert access.basic_credentials(header) is None
+
+
+# ── origins ──────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize('text,key', [
+    ('https://desk.example.com', ('https', 'desk.example.com', 443)),
+    ('https://desk.example.com:443', ('https', 'desk.example.com', 443)),   # the default port
+    ('https://desk.example.com/', ('https', 'desk.example.com', 443)),
+    ('HTTPS://Desk.Example.COM', ('https', 'desk.example.com', 443)),
+    ('https://desk.example.com:8443', ('https', 'desk.example.com', 8443)),
+    ('http://desk.example.com', ('http', 'desk.example.com', 80)),
+    ('http://desk.example.com:80', ('http', 'desk.example.com', 80)),
+    ('http://127.0.0.1:8520', ('http', '127.0.0.1', 8520)),
+    ('https://[::1]:8443', ('https', '::1', 8443)),
+    (' https://desk.example.com ', ('https', 'desk.example.com', 443)),
+])
+def test_origin_keys(text, key):
+    assert access.origin_key(text) == key
+
+
+@pytest.mark.parametrize('text', [
+    'null', '', 'desk.example.com', 'desk.example.com:443', '//desk.example.com', 'ftp://desk.example.com',
+    'https://', 'https://desk.example.com/app', 'https://desk.example.com?x=1', 'https://desk.example.com#a',
+    'https://kim@desk.example.com', 'https://kim:pw@desk.example.com', 'https://desk.example.com:99999',
+    'https://desk.example.com:port', 'https://*.example.com', '*',
+])
+def test_anything_else_is_not_an_origin(text):
+    assert access.origin_key(text) is None
