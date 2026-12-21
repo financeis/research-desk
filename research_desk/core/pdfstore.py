@@ -254,13 +254,32 @@ def _locate(relative: StrPath) -> tuple[Path, str]:
     """
     from research_desk.core import pdf
 
-    root = settings.storage_base_dir().resolve()
-    path = (root / relative).resolve()
+    root = _resolved(settings.storage_base_dir())
+    path = _resolved(root / relative)
     if not path.is_relative_to(root) or path.suffix.lower() != ".pdf":
         raise pdf.PDFNotFound(pdf.NOT_IN_STORAGE)
     written = Path(os.path.abspath(root / relative))
     inside = written if written.is_relative_to(root) and written != root else path
     return path, inside.relative_to(root).as_posix()
+
+
+_LONG_PREFIX = "\\\\?\\"
+_LONG_UNC_PREFIX = "\\\\?\\UNC\\"
+
+
+def _resolved(path: Path) -> Path:
+    """``path.resolve()`` without the long-path prefix (``\\\\?\\``) that Windows' ``realpath``
+    leaves on when a folder on the way is created while it resolves — another thread downloading
+    into the same new month folder. With it, a file inside the storage folder looked outside it
+    (NOT_IN_STORAGE) and the tagger called a healthy report unreadable. A path given with the
+    prefix keeps it, as ``realpath`` does."""
+    resolved = path.resolve()
+    text = str(resolved)
+    if not text.startswith(_LONG_PREFIX) or str(path).startswith(_LONG_PREFIX):
+        return resolved
+    if text.startswith(_LONG_UNC_PREFIX):
+        return Path("\\\\" + text[len(_LONG_UNC_PREFIX):])
+    return Path(text[len(_LONG_PREFIX):])
 
 
 def object_name(relative: StrPath) -> str:

@@ -748,6 +748,43 @@ def test_download_to_writes_a_given_place(s3, tmp_path):
         pdfstore.download_to("nowhere.pdf", tmp_path / "samples" / "two.pdf")
 
 
+# ── a folder created while another thread resolves ──────────────────────────
+
+def test_a_path_resolved_while_its_folder_is_being_made_is_still_inside(s3, storage, monkeypatch):
+    """Windows' realpath keeps its long-path prefix (``\\\\?\\``) when a folder on the way appears
+    while it resolves (another thread downloading into the same new month folder): the file then
+    looked outside the storage folder (NOT_IN_STORAGE) and the tagger called a healthy report
+    unreadable. The race, made certain here: every ``.pdf`` path resolves with the prefix."""
+    import os
+
+    s3.store("pdf/2026/05/a.pdf", b"%PDF a")
+    real = os.path.realpath
+
+    def racing(path, *args, **kwargs):
+        text = real(path, *args, **kwargs)
+        return "\\\\?\\" + text if str(path).endswith(".pdf") else text
+
+    monkeypatch.setattr(os.path, "realpath", racing)
+    assert pdfstore.local_pdf("2026/05/a.pdf") == storage / "2026" / "05" / "a.pdf"
+    assert pdfstore.object_name("2026/05/a.pdf") == "2026/05/a.pdf"
+    assert (storage / "2026" / "05" / "a.pdf").read_bytes() == b"%PDF a"
+    with pytest.raises(PDFNotFound) as exc:
+        pdfstore.local_pdf("../outside.pdf")            # still confined
+    assert exc.value.message == NOT_IN_STORAGE
+
+
+def test_many_readers_filling_new_folders_at_once_all_find_their_files(s3, storage):
+    """The real race: several threads download into folders that do not exist yet."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    names = [f"r{round_}/05/{n}.pdf" for round_ in range(15) for n in range(4)]
+    for name in names:
+        s3.store("pdf/" + name, name.encode())
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        found = list(pool.map(pdfstore.local_pdf, names))
+    assert found == [storage / name for name in names]
+
+
 # ── one download per file at a time ─────────────────────────────────────────
 
 def _wait_until(condition, timeout=5.0):
