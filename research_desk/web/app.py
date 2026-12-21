@@ -27,9 +27,12 @@ unless it is a top-level move to a page (GET with ``Sec-Fetch-Mode: navigate`` a
 ride on the saved login (to pull PDFs one by one, say). Without a
 known name and its password: 401 ``{"detail": "인증이 필요합니다."}`` with ``WWW-Authenticate:
 Basic realm="Research Desk", charset="UTF-8"``. A password is checked with scrypt
-(``access.verify``) in a worker thread, at most ``LOGIN_SLOTS`` (4) at once; an unknown name is
-checked against a random hash, so it costs the same; a wrong one waits ``FAILED_LOGIN_DELAY_S``
-before its 401. A name and password that passed are remembered (at most ``LOGIN_CACHE_SIZE``, 64,
+(``access.verify``) on the login's own ``LOGIN_SLOTS`` (4) threads, so at most 4 at once even when
+browsers give up on their requests; at most ``LOGIN_WAITING`` (16) more checks wait for a thread,
+and a request beyond that is 503 ``{"detail": "로그인 확인이 밀려 있습니다. 잠시 뒤 다시 시도해
+주세요."}`` (``Retry-After: 1``) at once, without a check. The threads stop when the app stops. An
+unknown name is checked against a random hash, so it costs the same; a wrong one waits
+``FAILED_LOGIN_DELAY_S`` before its 401. A name and password that passed are remembered (at most ``LOGIN_CACHE_SIZE``, 64,
 the oldest forgotten first) under an HMAC of ``이름\\0비밀번호`` with a secret made for this process,
 never under the header itself. Each request other than GET / HEAD / OPTIONS of a logged-in user
 leaves one line ``웹 쓰기 요청: <이름> <메서드> <경로>`` on the ``research_desk.web.audit`` logger; a
@@ -65,7 +68,9 @@ import hmac
 import logging
 import os
 import secrets
+import threading
 from collections import OrderedDict
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from types import ModuleType
 from typing import Collection, Mapping, Optional, Union
@@ -103,8 +108,11 @@ BUILD_FIRST = '프론트엔드를 먼저 빌드해 주세요: cd frontend && npm
 # Login (only when users are given)
 UNAUTHORIZED = '인증이 필요합니다.'
 CHALLENGE = 'Basic realm="Research Desk", charset="UTF-8"'
+BUSY = '로그인 확인이 밀려 있습니다. 잠시 뒤 다시 시도해 주세요.'
 OPEN_PATH = '/api/health'
-LOGIN_SLOTS = 4
+LOGIN_SLOTS = 4          # scrypt checks running at once: the login's own threads
+LOGIN_WAITING = 16       # checks that may wait for one of them; any more: 503 BUSY at once
+LOGIN_THREAD_NAME = 'research-desk-login'
 LOGIN_CACHE_SIZE = 64
 FAILED_LOGIN_DELAY_S = 1.0
 
@@ -193,12 +201,23 @@ async def _pause_after_failure(seconds: float) -> None:
         await asyncio.sleep(seconds)
 
 
+class _Busy(Exception):
+    """Too many checks are running or waiting already: the request gets 503 ``BUSY`` at once."""
+
+
 class BasicLogin:
     """HTTP Basic login over the whole app but ``OPEN_PATH`` (see the module text).
 
     Pure ASGI, so a PDF streams through it untouched. ``users``: name → ``access.PasswordHash``.
-    The passed-login memory and the slot counter live on the event loop thread; only
-    ``access.verify`` runs in a worker thread."""
+    The passed-login memory lives on the event loop thread; ``access.verify`` runs on the login's
+    own ``LOGIN_SLOTS`` threads (``_check_threads``), never on the event loop's default executor
+    that the features' own worker threads use. A check is counted from the moment it is handed
+    to those threads until its thread is done with it — not until its request ends: a browser
+    that gives up on a request cannot stop a scrypt that has started, so a cancelled request
+    keeps its thread busy and cannot make room for a fifth one (a check still waiting for a
+    thread is dropped). At most ``LOGIN_SLOTS + LOGIN_WAITING`` checks are counted at once; a
+    request that would be one more is answered 503 ``BUSY`` without a check or a wait. The
+    threads stop when the app stops (the lifespan's shutdown) or on ``close()``."""
 
     def __init__(self, app: ASGIApp, users: Mapping[str, access.PasswordHash]) -> None:
         self.app = app
@@ -207,10 +226,14 @@ class BasicLogin:
         self._secret = secrets.token_bytes(32)
         self._unknown = access.dummy_hash()
         self._passed: OrderedDict[bytes, str] = OrderedDict()
-        self._slots: Optional[asyncio.Semaphore] = None
-        self._slots_loop: Optional[asyncio.AbstractEventLoop] = None
+        self._threads: Optional[ThreadPoolExecutor] = None
+        self._counted = 0                     # checks handed to the threads, not yet done
+        self._counted_lock = threading.Lock()   # the threads' done callbacks count down
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope['type'] == 'lifespan':
+            await self.app(scope, receive, self._stopping_with_the_app(send))
+            return
         if scope['type'] != 'http' or scope['path'] == OPEN_PATH:
             await self.app(scope, receive, send)
             return
@@ -218,7 +241,12 @@ class BasicLogin:
         if _cross_site(scope['method'], headers):
             await JSONResponse({'detail': FORBIDDEN}, status_code=403)(scope, receive, send)
             return
-        name = await self._login(headers.get('authorization'), scope)
+        try:
+            name = await self._login(headers.get('authorization'), scope)
+        except _Busy:
+            response = JSONResponse({'detail': BUSY}, status_code=503, headers={'Retry-After': '1'})
+            await response(scope, receive, send)
+            return
         if name is None:
             response = JSONResponse({'detail': UNAUTHORIZED}, status_code=401,
                                     headers={'WWW-Authenticate': CHALLENGE})
@@ -228,8 +256,25 @@ class BasicLogin:
             audit.info('웹 쓰기 요청: %s %s %s', name, scope['method'], _printable(scope['path']))
         await self.app(scope, receive, send)
 
+    def _stopping_with_the_app(self, send: Send) -> Send:
+        """``send`` of the lifespan: the check threads stop before the app reports it stopped."""
+        async def lifespan_send(message) -> None:
+            if message['type'] in ('lifespan.shutdown.complete', 'lifespan.shutdown.failed'):
+                self.close()
+            await send(message)
+
+        return lifespan_send
+
+    def close(self) -> None:
+        """Stop the check threads: a check still waiting is dropped, a running one is waited for
+        (tens of milliseconds). The next check makes new threads."""
+        threads, self._threads = self._threads, None
+        if threads is not None:
+            threads.shutdown(wait=True, cancel_futures=True)
+
     async def _login(self, header: Optional[str], scope: Scope) -> Optional[str]:
-        """The logged-in name, or None (after the failure wait when something wrong was sent)."""
+        """The logged-in name, or None (after the failure wait when something wrong was sent).
+        ``_Busy`` when the check cannot even wait for a thread."""
         if header is None:
             return None   # a browser's first request: no wait, it asks the user next
         credentials = access.basic_credentials(header)
@@ -255,15 +300,29 @@ class BasicLogin:
         return None
 
     async def _verify(self, password: str, stored: access.PasswordHash) -> bool:
-        async with self._login_slots():
-            return await asyncio.to_thread(access.verify, password, stored)
+        """``access.verify`` on one of the check threads; ``_Busy`` when ``LOGIN_SLOTS +
+        LOGIN_WAITING`` checks are counted already."""
+        with self._counted_lock:
+            if self._counted >= LOGIN_SLOTS + LOGIN_WAITING:
+                raise _Busy
+            self._counted += 1
+        try:
+            check = self._check_threads().submit(access.verify, password, stored)
+        except BaseException:
+            self._done()
+            raise
+        check.add_done_callback(self._done)
+        return await asyncio.wrap_future(check)
 
-    def _login_slots(self) -> asyncio.Semaphore:
-        """``LOGIN_SLOTS`` scrypt checks at once, counted on the running event loop."""
-        loop = asyncio.get_running_loop()
-        if self._slots_loop is not loop:
-            self._slots, self._slots_loop = asyncio.Semaphore(LOGIN_SLOTS), loop
-        return self._slots
+    def _done(self, check: Optional[Future] = None) -> None:
+        """A check is done with its thread (ended, failed or dropped before it started)."""
+        with self._counted_lock:
+            self._counted -= 1
+
+    def _check_threads(self) -> ThreadPoolExecutor:
+        if self._threads is None:
+            self._threads = ThreadPoolExecutor(max_workers=LOGIN_SLOTS, thread_name_prefix=LOGIN_THREAD_NAME)
+        return self._threads
 
 
 async def not_ready(request: Request, exc: NotReady) -> JSONResponse:

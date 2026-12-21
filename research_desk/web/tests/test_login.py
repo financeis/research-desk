@@ -11,7 +11,10 @@
 - A login that passed is remembered: at most 64, the oldest forgotten first, under an HMAC of the
   name and password — another spelling of the same header is the same login, and no key holds the
   password or the header.
-- scrypt runs in a worker thread, never on the event loop thread, at most 4 at once.
+- scrypt runs on the login's own 4 threads, never on the event loop thread nor its default
+  executor: at most 4 at once even when requests are cancelled mid-check (a check is counted
+  until its thread is done with it); at most 16 more wait, and a login beyond that is 503 at once
+  without a check; a remembered login still passes; the threads stop when the app stops.
 - The login runs before the origin and host checks: without credentials anything is 401, with
   them the old 403 / 400 answers come back.
 - A request the browser marks ``Sec-Fetch-Site: cross-site`` is 403 before the login (even with a
@@ -27,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import logging
 import threading
 import time
@@ -284,6 +288,24 @@ def async_client(app) -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://testserver')
 
 
+@contextlib.asynccontextmanager
+async def serving(app):
+    """A client of ``app`` between the app's start and its stop, as a server runs it (the ASGI
+    lifespan, which ``httpx.ASGITransport`` alone does not send)."""
+    inbox, outbox = asyncio.Queue(), asyncio.Queue()
+    scope = {'type': 'lifespan', 'asgi': {'version': '3.0', 'spec_version': '2.0'}, 'state': {}}
+    lifespan = asyncio.create_task(app(scope, inbox.get, outbox.put))
+    await inbox.put({'type': 'lifespan.startup'})
+    assert (await outbox.get())['type'] == 'lifespan.startup.complete'
+    try:
+        async with async_client(app) as client:
+            yield client
+    finally:
+        await inbox.put({'type': 'lifespan.shutdown'})
+        assert (await outbox.get())['type'] == 'lifespan.shutdown.complete'
+        await lifespan
+
+
 async def test_scrypt_never_runs_on_the_event_loop_thread(dist, users, pauses, monkeypatch):
     loop_thread = threading.get_ident()
     threads = []
@@ -295,12 +317,146 @@ async def test_scrypt_never_runs_on_the_event_loop_thread(dist, users, pauses, m
 
     monkeypatch.setattr(access, 'verify', verify)
     app = create_app(dist=dist, users=users)
-    async with async_client(app) as client:
+    async with serving(app) as client:
         assert (await client.get('/', headers=basic('kim', PASSWORD))).status_code == 200
         assert (await client.get('/', headers=basic('kim', 'wrong password!!'))).status_code == 401
         assert (await client.get('/', headers=basic('nobody', PASSWORD))).status_code == 401
     assert len(threads) == 3
     assert loop_thread not in threads
+
+
+async def test_checks_run_on_the_logins_own_threads_which_stop_with_the_app(dist, users, pauses, monkeypatch):
+    threads = []
+    real = access.verify
+
+    def verify(password, stored):
+        threads.append(threading.current_thread())
+        return real(password, stored)
+
+    monkeypatch.setattr(access, 'verify', verify)
+    app = create_app(dist=dist, users=users)
+    async with serving(app) as client:
+        assert (await client.get('/', headers=basic('kim', PASSWORD))).status_code == 200
+        assert (await client.get('/', headers=basic('kim', 'wrong password!!'))).status_code == 401
+    assert len(threads) == 2
+    # not the event loop's default executor, shared with the features' own worker threads
+    assert all(thread.name.startswith(app_module.LOGIN_THREAD_NAME) for thread in threads)
+    assert not [thread for thread in threads if thread.is_alive()]   # stopped with the app
+
+
+def test_the_check_threads_stop_with_the_test_client_too(login_app, monkeypatch):
+    threads = []
+    real = access.verify
+
+    def verify(password, stored):
+        threads.append(threading.current_thread())
+        return real(password, stored)
+
+    monkeypatch.setattr(access, 'verify', verify)
+    for _ in range(2):   # a second start makes new threads
+        with TestClient(login_app) as client:
+            assert client.get('/', headers=basic('kim', 'wrong password!!')).status_code == 401
+    assert len(threads) == 2 and threads[0] is not threads[1]
+    assert not [thread for thread in threads if thread.is_alive()]
+
+
+async def test_a_cancelled_request_does_not_let_a_fifth_check_start(dist, users, pauses, monkeypatch):
+    """A browser that gives up on a request cannot stop its scrypt (a thread cannot be cancelled):
+    the check keeps its thread until it ends, so waves of abandoned requests never run more than
+    ``LOGIN_SLOTS`` checks at once; a check still waiting for a thread is dropped."""
+    lock = threading.Lock()
+    running, most, started = [0], [0], [0]
+
+    def verify(password, stored):
+        with lock:
+            running[0] += 1
+            started[0] += 1
+            most[0] = max(most[0], running[0])
+        time.sleep(0.35)
+        with lock:
+            running[0] -= 1
+        return False
+
+    monkeypatch.setattr(access, 'verify', verify)
+    app = create_app(dist=dist, users=users)
+    async with serving(app) as client:
+        for wave in range(3):
+            requests = [asyncio.create_task(client.get('/', headers=basic('kim', f'wrong password {wave}{i}')))
+                        for i in range(4)]
+            await asyncio.sleep(0.05)   # the four checks are running
+            for request in requests:
+                request.cancel()
+            await asyncio.gather(*requests, return_exceptions=True)
+    # the stop waited for the checks still running
+    assert running[0] == 0
+    assert app_module.LOGIN_SLOTS == 4
+    assert 1 <= most[0] <= app_module.LOGIN_SLOTS
+    assert started[0] <= app_module.LOGIN_SLOTS   # the later waves waited for a thread and were dropped
+
+
+async def test_over_the_waiting_bound_a_login_is_503_at_once(dist, users, pauses, monkeypatch):
+    release = threading.Event()
+    checked = []
+
+    def verify(password, stored):
+        checked.append(password)
+        release.wait(10)
+        return False
+
+    monkeypatch.setattr(access, 'verify', verify)
+    app = create_app(dist=dist, users=users)
+    admitted = app_module.LOGIN_SLOTS + app_module.LOGIN_WAITING
+    assert (app_module.LOGIN_SLOTS, app_module.LOGIN_WAITING) == (4, 16)
+    try:
+        async with serving(app) as client:
+            requests = [asyncio.create_task(client.get('/', headers=basic('kim', f'wrong password {i:02}')))
+                        for i in range(admitted + 5)]
+            deadline = time.monotonic() + 5
+            while sum(request.done() for request in requests) < 5 and time.monotonic() < deadline:
+                await asyncio.sleep(0.01)
+            answered = [request.result() for request in requests if request.done()]
+            # the five over the bound are answered while every admitted check still waits
+            assert [answer.status_code for answer in answered] == [503] * 5
+            assert not release.is_set()
+            release.set()
+            answers = await asyncio.gather(*requests)
+    finally:
+        release.set()
+    busy = [answer for answer in answers if answer.status_code == 503]
+    assert len(busy) == 5
+    assert [answer.status_code for answer in answers].count(401) == admitted
+    for answer in busy:
+        assert answer.json() == {'detail': '로그인 확인이 밀려 있습니다. 잠시 뒤 다시 시도해 주세요.'}
+        assert answer.headers['retry-after'] == '1'
+        assert 'www-authenticate' not in answer.headers
+    assert len(checked) == admitted   # no check for the busy answers
+    assert pauses.count(app_module.FAILED_LOGIN_DELAY_S) == admitted   # no wait before a busy answer
+
+
+async def test_a_remembered_login_passes_while_checks_are_busy(dist, users, pauses, monkeypatch):
+    release = threading.Event()
+    real = access.verify
+
+    def verify(password, stored):
+        if password != PASSWORD:
+            release.wait(10)
+        return real(password, stored)
+
+    monkeypatch.setattr(access, 'verify', verify)
+    app = create_app(dist=dist, users=users)
+    admitted = app_module.LOGIN_SLOTS + app_module.LOGIN_WAITING
+    try:
+        async with serving(app) as client:
+            assert (await client.get('/', headers=basic('kim', PASSWORD))).status_code == 200
+            flood = [asyncio.create_task(client.get('/', headers=basic('kim', f'wrong password {i:02}')))
+                     for i in range(admitted + 3)]
+            await asyncio.sleep(0.1)
+            remembered = await client.get('/', headers=basic('kim', PASSWORD))
+            assert remembered.status_code == 200   # no check: the memory answers
+            release.set()
+            await asyncio.gather(*flood)
+    finally:
+        release.set()
 
 
 async def test_at_most_4_checks_run_at_once(dist, users, pauses, monkeypatch):
@@ -319,7 +475,7 @@ async def test_at_most_4_checks_run_at_once(dist, users, pauses, monkeypatch):
 
     monkeypatch.setattr(access, 'verify', verify)
     app = create_app(dist=dist, users=users)
-    async with async_client(app) as client:
+    async with serving(app) as client:
         answers = await asyncio.gather(*[client.get('/', headers=basic('kim', f'wrong password {i:02}'))
                                          for i in range(10)])
     assert [answer.status_code for answer in answers] == [401] * 10
