@@ -212,7 +212,8 @@ def _boto3_installed() -> bool:
 
 
 def _check_endpoint(raw: str) -> str:
-    """``scheme://host[:port]``: https, or http only for 127.0.0.1 / localhost."""
+    """``scheme://host[:port]`` in lower case (a host name has no case, and the masking matches the
+    host as written): https, or http only for 127.0.0.1 / localhost."""
     try:
         parts = urlsplit(raw)
         parts.port   # a malformed port raises ValueError
@@ -225,7 +226,7 @@ def _check_endpoint(raw: str) -> str:
         raise StorageConfigError(ENDPOINT_INVALID)
     if scheme == "http" and host not in LOCAL_HOSTS:
         raise StorageConfigError(ENDPOINT_INVALID)
-    return f"{scheme}://{parts.netloc}"
+    return f"{scheme}://{parts.netloc.lower()}"
 
 
 def _check_prefix(raw: str) -> str:
@@ -431,11 +432,15 @@ def _client(remote: RemoteSettings, purpose: str = BULK):
 
 
 def _mask(text: str, remote: RemoteSettings) -> str:
-    """``text`` with the access keys and the endpoint (and its host) replaced by ***."""
+    """``text`` with the access keys and the endpoint (and its host, in any letter case: some
+    messages write the host as typed, others in lower case) replaced by ***."""
     host = urlsplit(remote.endpoint).hostname or ""
-    for secret in (remote.secret_access_key, remote.access_key_id, remote.endpoint, host):
+    for secret in (remote.secret_access_key, remote.access_key_id):
         if secret:
             text = text.replace(secret, "***")
+    for address in (remote.endpoint, host):
+        if address:
+            text = re.sub(re.escape(address), "***", text, flags=re.IGNORECASE)
     return text
 
 

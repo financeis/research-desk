@@ -24,10 +24,12 @@ of 1000 keyed on ``id`` (``Storage.report_files_page``: ``gt(id, last)``, ``orde
   (``"stopped": "upload_failures"``).
 - ``verify [--sample N]``: every row ↔ the store's listing: present, same size as the row, and,
   when the local file is here, the ETag equal to the local MD5 (``etag_checked``; rows without a
-  local file are ``size_only``, and still ``etag_mismatch`` when the ETag is not an md5). Objects no row names are only counted (``notices.remote_only``).
-  ``--sample N`` downloads N random present objects plus edge cases (the first object whose name
-  has ``+``, ``%``, ``&``, ``#``, a space, decomposed Hangul, and the largest one) into a temporary
-  folder and compares their SHA-256 with the rows.
+  local file are ``size_only``, and still ``etag_mismatch`` when the ETag is not an md5). A present
+  row without a size is ``notices.no_db_size``. Objects no row names are only counted
+  (``notices.remote_only``). ``--sample N`` downloads N random present objects plus edge cases
+  (the first object whose name has ``+``, ``%``, ``&``, ``#``, a space, a fullwidth bracket ``［``,
+  decomposed Hangul, and the largest one) into a temporary folder and compares their SHA-256 with
+  the rows.
 
 stdout: one JSON object (the report). stderr: progress lines without file names, and the one-line
 reasons below. Exit codes: 0 no problem; 1 at least one problem (the report says which and how
@@ -75,6 +77,7 @@ EDGE_CASES = (
     ('ampersand', lambda name: '&' in name),
     ('hash', lambda name: '#' in name),
     ('space', lambda name: ' ' in name),
+    ('fullwidth_bracket', lambda name: '［' in name),
     ('decomposed_hangul', lambda name: any('\u1100' <= ch <= '\u11ff' for ch in name)),
 )
 
@@ -274,7 +277,10 @@ def drive(items: Iterable[Row], work: Callable[[Row], Any], workers: int,
                     return started
                 done, _ = wait(list(running), timeout=0.5, return_when=FIRST_COMPLETED)
                 for future in done:
-                    on_result(running.pop(future), future.result())
+                    # the result first: a Ctrl+C that lands while it is read leaves the item in
+                    # ``running``, so the handler below still reports it
+                    result = future.result()
+                    on_result(running.pop(future), result)
         except KeyboardInterrupt:
             stop.set()
             for future in list(running):
@@ -284,7 +290,7 @@ def drive(items: Iterable[Row], work: Callable[[Row], Any], workers: int,
             for future in list(running):
                 try:
                     result = future.result()
-                except Exception:   # the interrupted run reports what it has
+                except BaseException:   # no result (Ctrl+C in that work too): report the others
                     continue
                 on_result(running.pop(future), result)
             raise
@@ -491,7 +497,7 @@ def push(args: argparse.Namespace, report: Report, progress: Progress) -> None:
 
 VERIFY_PROBLEMS = ('bad_path', 'missing_remote', 'size_mismatch', 'etag_mismatch', 'read_failed',
                    'sample_mismatch', 'sample_failed')
-VERIFY_NOTICES = ('duplicate_path', 'remote_only', 'no_db_hash')
+VERIFY_NOTICES = ('duplicate_path', 'remote_only', 'no_db_size', 'no_db_hash')
 
 # The ETag of an object put in one PUT: its md5 in hex. Anything else (multipart ``…-N``, another
 # shape) cannot be checked against a file by any download.
@@ -537,6 +543,8 @@ def verify(args: argparse.Namespace, report: Report, progress: Progress) -> None
         else:
             report.data['present'] += 1
             present.append(row)
+            if row.size is None:
+                report.notice('no_db_size')
             if isinstance(md5, OSError):
                 report.problem('read_failed', row, error=_error_text(md5))
             elif md5 is None:

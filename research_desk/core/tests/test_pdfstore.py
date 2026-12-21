@@ -227,6 +227,8 @@ def test_each_required_value_is_named_when_missing(monkeypatch, storage, name, v
     ("http://127.0.0.1:9000", "http://127.0.0.1:9000"),
     ("http://localhost:9000/", "http://localhost:9000"),
     ("HTTPS://store.example.com", "https://store.example.com"),
+    ("https://Store.EXAMPLE.com:8443/", "https://store.example.com:8443"),   # a host has no case
+    ("HTTP://LocalHost:9000", "http://localhost:9000"),
 ])
 def test_endpoints_that_are_allowed(monkeypatch, storage, endpoint, expected):
     _remote_env(monkeypatch, STORAGE_S3_ENDPOINT=endpoint)
@@ -871,6 +873,17 @@ def test_errors_carry_no_keys_and_no_endpoint(s3, storage, caplog):
         pdfstore.upload_pdf("a.pdf", _write(storage / "a.pdf", b"%PDF"))
     _assert_no_secrets(str(exc.value))
     _assert_no_secrets(caplog.text)
+
+
+def test_an_endpoint_written_in_capitals_is_masked_in_any_case(monkeypatch, s3):
+    _remote_env(monkeypatch, STORAGE_S3_ENDPOINT=ENDPOINT.upper())
+    remote = pdfstore.remote_settings()
+    assert remote.endpoint == ENDPOINT
+    upper_host = ENDPOINT.upper().split("//")[1]
+    text = (f"Could not connect to the endpoint URL: {ENDPOINT.upper()}/x and "
+            f"HTTPSConnectionPool(host='{upper_host}') / {upper_host.lower()} / {upper_host.title()}")
+    masked = pdfstore._mask(text, remote)
+    assert ACCOUNT.lower() not in masked.lower(), masked
 
 
 def test_a_client_that_cannot_be_made_names_no_secret(monkeypatch, s3):

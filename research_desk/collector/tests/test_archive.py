@@ -519,11 +519,21 @@ def test_sample_takes_the_edge_cases_the_largest_and_random_ones(capsys, reports
     assert code == 0
     sample = report['sample']
     assert sample['edge_cases'] == {'plus': 1, 'percent': 2, 'ampersand': 3, 'hash': 4,
-                                    'space': 5, 'decomposed_hangul': 7, 'largest': 30}
-    assert (sample['requested'], sample['checked'], sample['matched']) == (2, 9, 9)
-    assert len(fetched) == 9 and len(set(fetched)) == 9
+                                    'space': 5, 'fullwidth_bracket': 6, 'decomposed_hangul': 7,
+                                    'largest': 30}
+    assert (sample['requested'], sample['checked'], sample['matched']) == (2, 10, 10)
+    assert len(fetched) == 10 and len(set(fetched)) == 10
     assert 'pdf/' + TRICKY[-1] in fetched                    # the NFD name, byte for byte
     no_names(err, names)
+
+
+def test_verify_notes_a_row_without_a_size(capsys, reports, storage, bucket):
+    pushed(capsys, reports, storage, ['1_a.pdf', '2_b.pdf'])
+    reports.rows[0]['file_size_bytes'] = None
+    code, report, _ = run(capsys, 'verify')
+    assert code == 0
+    assert report['notices']['no_db_size'] == 1
+    assert report['present'] == 2 and report['problem_total'] == 0
 
 
 def test_sample_finds_content_that_differs_from_the_row(capsys, reports, storage, bucket):
@@ -614,3 +624,67 @@ def test_push_accounts_for_every_file(capsys, reports, storage, bucket):
                + report['problem_total'] - report['problems']['bad_path'])
     assert (report['files'], counted) == (8, 8)
     assert report['uploaded'] == 2 and report['already'] == 1
+
+
+# ── drive: Ctrl+C while a result is being collected ──────────────────────────
+
+class _InterruptedOnce(archive.ThreadPoolExecutor):
+    """Futures whose ``result()`` raises KeyboardInterrupt once for ``item`` — as if Ctrl+C landed
+    while the main thread was collecting that result — then returns it."""
+    item = None
+
+    def submit(self, work, item):
+        future = super().submit(work, item)
+        if item == self.item:
+            real = future.result
+            state = {'raised': False}
+
+            def result(timeout=None):
+                if not state['raised']:
+                    state['raised'] = True
+                    real(timeout)                      # the work is done
+                    raise KeyboardInterrupt
+                return real(timeout)
+
+            future.result = result
+        return future
+
+
+def test_a_result_interrupted_while_collected_is_still_reported(monkeypatch):
+    """The row ran (an upload may have happened): it must be reported, not left uncounted."""
+    monkeypatch.setattr(_InterruptedOnce, 'item', 2)
+    monkeypatch.setattr(archive, 'ThreadPoolExecutor', _InterruptedOnce)
+    reported = []
+    with pytest.raises(KeyboardInterrupt):
+        archive.drive([1, 2, 3], lambda item: item * 10, 1,
+                      lambda item, result: reported.append((item, result)))
+    assert (2, 20) in reported and (1, 10) in reported
+
+
+def test_work_that_raises_ctrl_c_does_not_hide_the_others(monkeypatch):
+    """A KeyboardInterrupt out of one work item: the others still running are reported."""
+    release = threading.Event()
+    second_started = threading.Event()
+
+    def work(item):
+        if item == 1:
+            second_started.wait(5)              # the other one is running, not just queued
+            raise KeyboardInterrupt
+        second_started.set()
+        release.wait(5)
+        return item * 10
+
+    reported = []
+
+    def on_result(item, result):
+        reported.append((item, result))
+
+    timer = threading.Timer(0.3, release.set)
+    timer.start()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            archive.drive([1, 2], work, 2, on_result)
+    finally:
+        timer.cancel()
+        release.set()
+    assert reported == [(2, 20)]

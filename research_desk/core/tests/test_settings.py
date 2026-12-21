@@ -305,7 +305,7 @@ _ENV_READS = {"getenv", "load_dotenv", "load_env", "required", "optional", "get_
               "get_float", "get_bool", "model_name", "supabase_url", "supabase_service_key",
               "supabase_db_url", "storage_base_dir", "krx_csv_path", "openai_api_key",
               "anthropic_api_key", "kis_app_key", "kis_app_secret", "kis_base_url",
-              "kis_token_cache"}
+              "kis_token_cache", "remote_settings", "_value"}
 
 
 def _import_time_nodes(tree: ast.Module):
@@ -322,18 +322,34 @@ def _import_time_nodes(tree: ast.Module):
             yield node
 
 
+def _import_time_env_reads(source: str) -> list[int]:
+    """Lines of ``source`` that read a setting when the module is imported."""
+    lines = []
+    for node in _import_time_nodes(ast.parse(source)):
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Attribute) and sub.attr == "environ":
+                lines.append(sub.lineno)
+            if isinstance(sub, ast.Call):
+                func = sub.func
+                name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+                if name in _ENV_READS:
+                    lines.append(sub.lineno)
+    return lines
+
+
 def test_core_modules_read_no_settings_at_import():
     core = Path(settings.__file__).resolve().parent
     offenders = []
     for path in sorted(core.glob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in _import_time_nodes(tree):
-            for sub in ast.walk(node):
-                if isinstance(sub, ast.Attribute) and sub.attr == "environ":
-                    offenders.append(f"{path.name}:{sub.lineno}")
-                if isinstance(sub, ast.Call):
-                    func = sub.func
-                    name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-                    if name in _ENV_READS:
-                        offenders.append(f"{path.name}:{sub.lineno}")
+        offenders += [f"{path.name}:{line}"
+                      for line in _import_time_env_reads(path.read_text(encoding="utf-8"))]
     assert offenders == []
+
+
+@pytest.mark.parametrize("source", [
+    "from research_desk.core import pdfstore\nREMOTE = pdfstore.remote_settings()\n",
+    "def _value(name):\n    return name\nPREFIX = _value('STORAGE_S3_PREFIX')\n",
+    "class Store:\n    remote = remote_settings()\n",
+], ids=["remote_settings", "_value", "class-body"])
+def test_the_import_check_sees_the_pdf_store_settings_reads(source):
+    assert _import_time_env_reads(source) != []
