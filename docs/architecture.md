@@ -9,6 +9,8 @@
    collect ──▶ 로컬 PDF 폴더 STORAGE_BASE_DIR (<메시지번호>_<이름>.pdf)
    collect ──(STORAGE_REMOTE=s3일 때만, S3 API·HTTPS, 행을 쓰기 전에)──▶ 원격 PDF 보관소 (Cloudflare R2, pdf/<file_path>)
    collect ──(Supabase REST, 서비스 키)──▶ reports 새 행 (pending) / failed_attempts
+   pdfs push (사람이 실행, 보관소를 켜기 전에 모은 PDF 옮기기) ──▶ reports 읽기만 + 저장 폴더 ──(S3 API·HTTPS, 없거나 다른 것만)──▶ 원격 PDF 보관소
+   pdfs audit / pdfs verify ──▶ reports·저장 폴더·보관소 목록을 맞춰 보기만 (아무것도 쓰지 않음)
 
 reports (pending) ──(Postgres 직접 연결 SUPABASE_DB_URL, asyncpg 풀 최대 10)──▶ tag run
    tag run ──▶ PDF(저장 폴더, 없으면 원격 보관소에서 받아 둠) 첫 1~3쪽 글자 (글자가 없으면 1쪽 그림) ──▶ LLM (Anthropic / OpenAI / Codex CLI)
@@ -44,7 +46,7 @@ reports (auto / review_needed) ──(같은 직접 연결)──▶ tag requeue
   - 웹앱의 테마 검색: 새 질의마다 임베딩 하나(같은 질의는 캐시, 유사 기업 기능의 동시 2개 자리).
   - 목록 보기·선택·커버리지·검토·유사 기업 탭·수급 갱신·수급 랭킹·수급 탭·상태 줄·`tag requeue`는 AI를 부르지 않는다. 유사 기업 탭은 저장된 임베딩으로 DB 함수가 계산한다.
 - **바깥 데이터를 가져오는 명령은 정해져 있다.** KIS는 `prices update`와 `flows update`만 부르고, 두 명령은 같은 예약 작업 안에서 차례로 돈다(같은 앱키·같은 토큰 파일. KIS를 쓰는 시간대는 하루 한 번). MongoDB는 `peers build`만 부른다. 웹앱은 KIS도 MongoDB도 부르지 않고 저장된 표만 읽는다. MongoDB의 사업보고서 텍스트는 이 저장소 밖의 DART 수집 프로그램이 채우고, 이 앱은 쓰지 않는다.
-- **PDF 원본의 자리는 저장 폴더(`STORAGE_BASE_DIR`)이고, 원격 PDF 보관소(S3 호환, 대상은 Cloudflare R2)를 켜면(`STORAGE_REMOTE=s3`) 그 폴더는 보관소의 캐시가 된다.** DB에는 저장 폴더 기준 상대 경로(`file_path`)만 있고, 보관소 안의 이름(객체 키)은 `<STORAGE_S3_PREFIX><file_path>`(기본 앞머리 `pdf/`)다. 보관소가 켜져 있으면 수집기는 새 PDF를 폴더에 저장하고 지문을 잰 뒤, DB 행을 쓰기 **전에** 보관소에 올린다(올리기가 실패하면 행 없이 실패 기록) — 그래서 보관소를 켠 뒤 수집한 행은 보관소에도 PDF가 있다. PDF를 읽는 곳(분류기, `tag requeue --unreadable`의 1쪽 확인, 웹의 리포트·검토 PDF와 분석)은 모두 `core.pdfstore.local_pdf` 한 입구로 찾는다: 폴더에 있으면 그 파일, 없고 보관소가 켜져 있으면 받아서 폴더에 둔 뒤 그 파일. 보관소가 꺼져 있으면(기본) 예전과 똑같이 폴더만 보므로, 분류기와 웹앱은 수집기와 같은 PC, 같은 `STORAGE_BASE_DIR`에서 돌아야 한다.
+- **PDF 원본의 자리는 저장 폴더(`STORAGE_BASE_DIR`)이고, 원격 PDF 보관소(S3 호환, 대상은 Cloudflare R2)를 켜면(`STORAGE_REMOTE=s3`) 그 폴더는 보관소의 캐시가 된다.** DB에는 저장 폴더 기준 상대 경로(`file_path`)만 있고, 보관소 안의 이름(객체 키)은 `<STORAGE_S3_PREFIX><file_path>`(기본 앞머리 `pdf/`)다. 보관소가 켜져 있으면 수집기는 새 PDF를 폴더에 저장하고 지문을 잰 뒤, DB 행을 쓰기 **전에** 보관소에 올린다(올리기가 실패하면 행 없이 실패 기록) — 그래서 보관소를 켠 뒤 수집한 행은 보관소에도 PDF가 있다. 그 전에 모은 PDF는 사람이 `pdfs push`로 옮기고 `pdfs verify`로 확인한다(`pdfs audit`은 보관소 없이 DB 행과 폴더만 맞춰 본다). PDF를 읽는 곳(분류기, `tag requeue --unreadable`의 1쪽 확인, 웹의 리포트·검토 PDF와 분석)은 모두 `core.pdfstore.local_pdf` 한 입구로 찾는다: 폴더에 있으면 그 파일, 없고 보관소가 켜져 있으면 받아서 폴더에 둔 뒤 그 파일. 보관소가 꺼져 있으면(기본) 예전과 똑같이 폴더만 보므로, 분류기와 웹앱은 수집기와 같은 PC, 같은 `STORAGE_BASE_DIR`에서 돌아야 한다.
 - **화면(`frontend/`, React + Vite)** 은 빌드 결과(`frontend/dist`)를 웹 서버가 `/`와 `/assets`로 내준다. 개발 중에는 Vite 개발 서버(5173)가 `/api`를 8520으로 넘긴다. 화면은 `/api/*` 주소와 응답 모양에만 의존하고 파이썬 코드를 모른다. 유사 기업 탭·테마 검색은 `frontend/src/peers/`, 수급 랭킹·수급 탭은 `frontend/src/flows/`, 상태 줄은 `frontend/src/freshness/`에 있다.
 
 ## 대표 흐름 — 리포트 분석 버튼 (`POST /api/reports/{rid}/analyze`, 다시 분석은 `?force=true`)
@@ -91,7 +93,7 @@ reports (auto / review_needed) ──(같은 직접 연결)──▶ tag requeue
 | `__main__.py`, `cli.py` | 명령 입구. 모든 명령을 여기서 등록 | 모든 칸의 등록 함수, `core`·`domain` 함수, 기능의 공개 창구 |
 | `core` | 공용 설비: `.env`·설정 값, Supabase REST·Postgres 연결과 트랜잭션, LLM 공급자 연결·재시도·그림 입력·임베딩, KIS Open API 클라이언트, MongoDB 읽기, PDF 열기·글자·그림(PyMuPDF 프로세스 전체 잠금), 원격 PDF 보관소(S3 호환)와 그 캐시인 저장 폴더. 업무 개념을 모른다 | 없음 (외부 도구만) |
 | `domain` | 공용 기준: 분류 체계 값(`vocabulary.yaml`), "분석 대상"·"분석 대상 외 행 모양"·"되돌리는 모양"(`pending`으로 되돌릴 때의 값) 규칙, 종목표 읽기·조회·버전 | `core` |
-| `collector` | 텔레그램 → PDF + `pending` 행, 실패 기록 | `core`, `domain` |
+| `collector` | 텔레그램 → PDF + `pending` 행, 실패 기록. 모은 PDF를 원격 보관소로 옮기고 맞춰 보는 `pdfs audit·push·verify` | `core`, `domain` |
 | `tagger` | `pending` → `auto`/`review_needed` (LangGraph 행 그래프), 발행처 사전과 조회(`tagger/vocabulary/`: `publishers.yaml` + 정식 이름·종류·파일 이름 표기 조회), 다시 분류 대기 명령 `tag requeue`(`tagger/requeue.py`) | `core`, `domain` |
 | `features/companies` | 기업 목록·관심 기업 | `core`, `domain` |
 | `features/analysis` | 리포트 1건 재무 분석(글자 없는 PDF는 쪽 그림으로), 분석 결과 지우기, 분석·지우기·비교 해석문이 겹치지 않게 하는 바쁜 리포트 표시, `report_summaries` 표, 웹 AI 자리 2개 | `core`, `domain` |
@@ -117,7 +119,7 @@ reports (auto / review_needed) ──(같은 직접 연결)──▶ tag requeue
 
 | 표 | 주인 칸 | 하는 일 |
 |---|---|---|
-| `reports` | `collector` | 새 행 만들기, 이미 받은 메시지 번호·마지막 번호 조회 |
+| `reports` | `collector` | 새 행 만들기, 이미 받은 메시지 번호·마지막 번호 조회, `pdfs` 명령의 파일 칸 읽기(`id` 순 페이지) |
 | `reports` | `tagger` | 대기 행 가져가기, 오래된 잠금 되돌리기, 분류 결과 쓰기, 작업자 단위 되돌리기, 현황 집계, 재처리 대상 조회, 다시 분류 대기(조건에 맞는 분류된 행을 백업 뒤 한 트랜잭션으로 `pending`에 되돌리기) |
 | `reports` | `features/review` | 검토 대기열 조회, 검토 결과 쓰기, 되돌리기 |
 | `reports` | `features/reports` | 분류가 끝난 리포트 조회(목록·상세·PDF·집계 재료·여러 종목 리포트·가장 최근 리포트), 분류 진행 중인 행 개수 |
@@ -143,7 +145,7 @@ reports (auto / review_needed) ──(같은 직접 연결)──▶ tag requeue
 | OpenAI API | 그 밖의 모델 이름, 그리고 모든 임베딩(`peers build`, 웹 테마 검색) | `OPENAI_API_KEY`. 유사 기업 기능은 프로필 모델이 Claude여도 임베딩 때문에 이 키가 필요하다 |
 | Codex CLI | 모델 이름이 `codex:<모델>` | 로컬 `codex exec` (ChatGPT 로그인 한도, API 키 없음) |
 | 한국투자증권 KIS Open API | `core.kis` ← `prices update`, `flows update` | httpx(HTTPS), 실전 서버 `KIS_BASE_URL`. `KIS_APP_KEY`·`KIS_APP_SECRET`(두 명령이 같은 값). 접근 토큰은 `KIS_TOKEN_CACHE`가 가리키는 masterdb의 토큰 파일에서 먼저 읽고(유효하면 KIS에 묻지 않는다), 없을 때만 실행마다 한 번 받아 그 파일에 쓴다. 주가: 수정주가 일봉(한 번에 100행)과 현재가. 수급: 투자자별 일별 매매(`FHPTJ04160001`, KRX만, 한 번에 30거래일, 백만 원). 초당 호출 수는 각각 `PRICES_MAX_CALLS_PER_SEC`·`FLOWS_MAX_CALLS_PER_SEC` 이하 |
-| 원격 PDF 보관소(S3 호환, 대상은 Cloudflare R2. 선택) | `core.pdfstore` ← `collect`(올리기), `tag run`·`tag escalate`·`tag requeue --unreadable`, 웹의 리포트·검토 PDF와 분석 | boto3(HTTPS, 서명 v4, 경로 방식 주소, 일시 오류 재시도 5번). `STORAGE_REMOTE=s3`일 때만 쓰고, 비어 있으면 아무 데도 접속하지 않는다. `STORAGE_S3_ENDPOINT`·`STORAGE_S3_BUCKET`·`STORAGE_S3_ACCESS_KEY_ID`·`STORAGE_S3_SECRET_ACCESS_KEY`, 지역 `STORAGE_S3_REGION`(기본 `auto`), 이름 앞머리 `STORAGE_S3_PREFIX`(기본 `pdf/`). 올리기는 파일 하나를 PutObject 한 번으로(Content-MD5를 실어 보관소가 내용을 확인하고, 돌려준 ETag가 MD5와 같아야 성공), 받기는 GetObject 뒤 크기와 MD5(ETag)를 확인하고 임시 파일에서 제자리로 옮긴다 |
+| 원격 PDF 보관소(S3 호환, 대상은 Cloudflare R2. 선택) | `core.pdfstore` ← `collect`(올리기), `pdfs push`(올리기)·`pdfs verify`(목록·표본 받기), `tag run`·`tag escalate`·`tag requeue --unreadable`, 웹의 리포트·검토 PDF와 분석 | boto3(HTTPS, 서명 v4, 경로 방식 주소, 일시 오류 재시도 5번). `STORAGE_REMOTE=s3`일 때만 쓰고, 비어 있으면 아무 데도 접속하지 않는다. `STORAGE_S3_ENDPOINT`·`STORAGE_S3_BUCKET`·`STORAGE_S3_ACCESS_KEY_ID`·`STORAGE_S3_SECRET_ACCESS_KEY`, 지역 `STORAGE_S3_REGION`(기본 `auto`), 이름 앞머리 `STORAGE_S3_PREFIX`(기본 `pdf/`). 올리기는 파일 하나를 PutObject 한 번으로(Content-MD5를 실어 보관소가 내용을 확인하고, 돌려준 ETag가 MD5와 같아야 성공), 받기는 GetObject 뒤 크기와 MD5(ETag)를 확인하고 임시 파일에서 제자리로 옮긴다. `pdfs push`·`verify`는 처음에 ListObjectsV2로 앞머리 아래 목록(이름·크기·ETag)을 한 번 읽는다 |
 | 로컬 MongoDB `FS.A001_v2` | `core.mongo` ← `peers build` | pymongo, 읽기만. 사업보고서 섹션 하나 = 문서 하나이고 `parser_version` 0.2.0 이상인 문서만 읽는다. `DART_MONGO_URL`·`DART_MONGO_DB`·`DART_MONGO_COLLECTION` |
 | LangSmith | 선택 | `LANGSMITH_TRACING=true`면 LangGraph 실행과 LLM 호출 기록을 보냄(분류의 1쪽 그림 포함) |
 | Windows PowerShell 5.1 | `tag requeue --apply` | `Get-CimInstance Win32_Process`로 이 PC에서 백필·재처리·수집·웹앱이 도는지 확인(새 패키지 없음) |

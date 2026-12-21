@@ -34,8 +34,11 @@
 | `python -m research_desk flows update` | 종목표 전 종목의 투자자별 일별 순매수를 KIS에서 받아 수급 원자료를 채우고 기준 거래일의 250거래일 순위를 매김(아래 "매일 주가·수급 갱신"). `--codes 005930,080220`은 그 종목만 250거래일치를 받아 이 PC에서 순위를 계산해 출력하고 아무것도 저장하지 않는 확인용 |
 | `python -m research_desk peers build` | 사업보고서로 회사 프로필·임베딩을 만들고 유사도 계산 결과를 공개(아래 "유사 기업 계산"). `--fiscal-year N`, `--codes …`·`--limit n`(대상 줄이기), `--pilot`(시험 실행: 공개하지 않고 회사마다 비슷한 회사 상위 10 출력) |
 | `python -m research_desk peers inspect` | 회계연도·프로필 버전·상태별 프로필 수와 토큰, 최근 빌드 10개를 JSON으로 |
+| `python -m research_desk pdfs audit` | DB의 모든 리포트 행과 저장 폴더의 PDF를 맞춰 본다(파일 있음·크기, `--hash`면 SHA-256까지). 보관소 설정은 보지 않고 아무것도 쓰지 않는다. 아래 "원격 PDF 보관소로 옮기기" |
+| `python -m research_desk pdfs push` | 저장 폴더의 PDF 가운데 보관소에 없거나 크기·내용 지문(ETag)이 다른 것만 올린다. 올리기 전에 파일의 SHA-256이 DB와 같은지 본다(다르면 올리지 않고 문제로 셈). `--dry-run`(올리지 않고 셈만), `--limit N`(이번에 올릴 파일 수 상한), `--concurrency N`(동시에 올리는 수, 기본 8·최대 32). 다시 돌려도 안전하다(남은 것만 올린다) |
+| `python -m research_desk pdfs verify` | DB의 모든 리포트 행이 보관소에 있는지, 크기가 같은지, 이 PC에 파일이 있으면 ETag가 그 파일의 MD5와 같은지 본다. `--sample N`이면 무작위 N개와 이름이 까다로운 것(`+`·`%`·`&`·`#`·빈칸·풀어 쓴 한글)·가장 큰 것을 임시 폴더로 받아 SHA-256을 DB와 비교한다. 아무것도 쓰지 않는다 |
 
-종료 코드: `collect`는 0 성공 / 1 전체 실패 / 2 일부 실패. `tag`·`stocks`·`prices`·`flows`·`peers`는 0 정상 / 4 준비 문제(아무것도 바꾸지 않았다 — 안내대로 고친 뒤 다시 실행한다. 재시도로는 안 풀린다) / 1 그 밖의 오류. `prices update`·`flows update`는 실행이 `failed`(받지 못한 종목이 20% 초과)여도 1, `flows update`는 주가 갱신이나 다른 수급 갱신이 진행 중이라 시작하지 않았을 때도 1, `peers build`는 `incomplete`·분류 작업 진행 중·다른 빌드 진행 중도 1, `tag requeue --apply`는 이 PC에서 백필·재처리·수집·웹앱이 돌고 있어 거절할 때 1이다(아무것도 바꾸지 않았다 — 그 작업이 끝나거나 끈 뒤 다시 실행한다). 인자 오류는 모두 2.
+종료 코드: `collect`는 0 성공 / 1 전체 실패 / 2 일부 실패. `tag`·`stocks`·`prices`·`flows`·`peers`는 0 정상 / 4 준비 문제(아무것도 바꾸지 않았다 — 안내대로 고친 뒤 다시 실행한다. 재시도로는 안 풀린다) / 1 그 밖의 오류. `prices update`·`flows update`는 실행이 `failed`(받지 못한 종목이 20% 초과)여도 1, `flows update`는 주가 갱신이나 다른 수급 갱신이 진행 중이라 시작하지 않았을 때도 1, `peers build`는 `incomplete`·분류 작업 진행 중·다른 빌드 진행 중도 1, `tag requeue --apply`는 이 PC에서 백필·재처리·수집·웹앱이 돌고 있어 거절할 때 1이다(아무것도 바꾸지 않았다 — 그 작업이 끝나거나 끈 뒤 다시 실행한다). `pdfs`는 0 문제 없음 / 1 문제가 하나라도 있음(JSON 보고의 `problems`에 종류별 건수)·Ctrl+C로 중단·올리기가 잇달아 실패해 멈춤·보관소 목록을 못 읽는 등 실행 중 오류 / 4 준비 문제(DB 설정 없음, `push`·`verify`는 보관소 설정이 틀리거나 꺼져 있음). 인자 오류는 모두 2.
 
 ## 웹앱 (Research Desk)
 
@@ -110,6 +113,20 @@
 - 빌드는 Ctrl+C로 멈춘다. 작업 관리자 등으로 프로세스를 강제로 끄면 빌드 행이 `running`으로 남아 6시간 동안 새 실행이 1로 거절된다. 6시간을 기다릴 수 없으면 `peer_builds`의 그 행을 백업한 뒤 한 트랜잭션에서 `status = 'failed'`, `finished_at = now()`, 이유를 `message`에 적고 바뀐 행이 1인지 확인해 닫는다(2026-10-10에 한 번 했다, 백업 `backups/peers/`). 만든 프로필은 남아 다음 실행이 재사용한다.
 - 동시 호출 수는 `PEERS_MAX_CONCURRENT_LLM`(기본 2, 절대 규칙 1)이다. 2026-10-10 FY2024 빌드는 사용자 요청으로 그 실행에만 8로 돌렸다(`$env:PEERS_MAX_CONCURRENT_LLM='8'`). 그 전에 공급자 응답 헤더로 분당 한도를 확인했다: Sonnet 5.5 입력 500만·출력 100만 토큰, `gpt-5.4` 100만 토큰, 둘 다 5,000회. 쓰인 양은 한도의 15% 안팎이었고 429는 0번, 새로 추출한 857곳(나머지 76곳은 직전에 멈춘 빌드가 같은 모델로 만들어 둔 프로필을 재사용)을 약 15분에, 임베딩까지 약 18분에 마쳤다. 그달 LangSmith 기록 한도가 차 있어 토큰 추이 검증은 하지 못했다. 기본값은 그대로 2다.
 - 같은 회계연도·프로필 버전으로 빌드가 도는 동안, 다시 추출된 회사(보고서 정정, 파서 버전 변경)는 그 빌드가 끝날 때까지 지금 공개된 빌드의 화면에서 "이 종목은 유사 기업 자료가 없습니다."로 보일 수 있다.
+
+## 원격 PDF 보관소로 옮기기 (`pdfs`)
+
+보관소를 켜면(`STORAGE_REMOTE=s3`) 그 뒤 수집한 PDF는 수집기가 스스로 올린다. 그 전에 모은 PDF는 원본이 있는 PC에서 한 번 옮긴다. 세 명령 모두 AI를 부르지 않고 DB에 쓰지 않으며, 결과는 stdout의 JSON 하나다(`problem_total`이 0이면 종료 코드 0). 키 이름은 `docs/contracts.md`의 "`pdfs` 보고".
+
+1. `python -m research_desk pdfs audit` (시간이 있으면 `--hash`): DB 행마다 저장 폴더에 PDF가 있고 크기가 같은지 본다. 보관소 설정이 없어도 돈다. `missing`이 있으면 그 행은 지금도 웹에서 404, 분류에서 읽지 못함인 행이다 — 옮기기 전에 원인을 먼저 본다.
+2. `.env`에 보관소 값(`STORAGE_REMOTE=s3`, `STORAGE_S3_ENDPOINT`, `STORAGE_S3_BUCKET`, 두 키)을 넣고 `pdfs push --dry-run`: `would_upload`(올릴 수)와 `problems`를 본다.
+3. `pdfs push --limit 20` 뒤 `pdfs verify --sample 5`: 작게 올려 보고 받아 본다.
+4. `pdfs push`: 전부 올린다. 끊기거나(Ctrl+C, 네트워크) 1로 끝나면 같은 명령을 다시 돌린다 — 이미 같은 내용이 있는 것은 건너뛰고(`already`) 남은 것만 올린다.
+5. `pdfs verify --sample 20`: `missing_remote`·`size_mismatch`·`etag_mismatch`·`sample_mismatch`가 모두 0이면 끝.
+
+- 보관소를 켜기 전에 시작한 `collect`는 새 PDF를 올리지 않는다. 그런 수집이 끝난 뒤 `pdfs push`를 한 번 더 돌리면 그 사이 것도 채워진다.
+- `push`는 파일의 SHA-256이 DB와 다르면 올리지 않는다(`hash_mismatch`). 파일이 바뀐 이유를 알기 전에는 손으로 올리지 않는다.
+- 보관소를 켠 PC의 저장 폴더는 캐시라서, 그 PC에서 `pdfs audit`을 돌리면 아직 받지 않은 파일이 모두 `missing`으로 나온다. `audit`은 원본 PC에서 쓴다.
 
 ## 운영 원칙 (위반 금지)
 
@@ -231,8 +248,8 @@ python -m research_desk peers inspect
 | `LOG_LEVEL` | collect | INFO | `-v`면 DEBUG |
 | `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` | collect·prices update·flows update·peers build·peers inspect(필수, 없으면 `prices`·`flows`·`peers`는 4), 웹의 DB 기능 | — | 없으면 웹의 리포트·커버리지·검토·비교·유사 기업·수급·상태 줄이 사용 불가 |
 | `SUPABASE_DB_URL` | 모든 `tag` 명령 | 필수 | Postgres 직접 연결 주소. 없으면 `SUPABASE_DB_URL is required`, 4 |
-| `STORAGE_BASE_DIR` | collect, tag, web | `./reports` | PDF 저장 폴더. 세 단계가 같은 값을 써야 한다. 원격 PDF 보관소를 켜면 보관소의 캐시(받아 온 파일을 두는 곳)가 된다 |
-| `STORAGE_REMOTE` | collect(새 PDF를 올림), tag run/escalate, tag requeue --unreadable, 웹의 PDF·분석 | 비어 있음(꺼짐) | `s3`이면 원격 PDF 보관소를 쓴다(대소문자 무관). 비어 있으면 저장 폴더만 본다(예전과 같음). 그 밖의 값이면 `collect`는 `Config error: PDF 보관소 설정 오류: …`로 1, `tag`는 `PDF 보관소 설정 오류: …`로 4, 웹의 PDF·분석은 503 `… 기능을 지금 쓸 수 없습니다: PDF 보관소 설정(STORAGE_REMOTE, STORAGE_S3_*)이 올바르지 않습니다` |
+| `STORAGE_BASE_DIR` | collect, tag, web, pdfs | `./reports` | PDF 저장 폴더. 세 단계가 같은 값을 써야 한다. 원격 PDF 보관소를 켜면 보관소의 캐시(받아 온 파일을 두는 곳)가 된다 |
+| `STORAGE_REMOTE` | collect(새 PDF를 올림), pdfs push/verify, tag run/escalate, tag requeue --unreadable, 웹의 PDF·분석 | 비어 있음(꺼짐) | `s3`이면 원격 PDF 보관소를 쓴다(대소문자 무관). 비어 있으면 저장 폴더만 본다(예전과 같음). 그 밖의 값이면 `collect`는 `Config error: PDF 보관소 설정 오류: …`로 1, `tag`는 `PDF 보관소 설정 오류: …`로 4, `pdfs push`·`verify`는 `PDF 명령(pdfs …)을 시작하지 않았습니다. 이유: PDF 보관소 설정 오류: …`로 4(꺼져 있어도 4), 웹의 PDF·분석은 503 `… 기능을 지금 쓸 수 없습니다: PDF 보관소 설정(STORAGE_REMOTE, STORAGE_S3_*)이 올바르지 않습니다` |
 | `STORAGE_S3_ENDPOINT` | `STORAGE_REMOTE=s3`일 때 | 켜면 필수 | 보관소 주소. R2는 `https://<계정 ID>.r2.cloudflarestorage.com`. `https://`만 받는다(시험용 `http://127.0.0.1`·`http://localhost`만 예외). 경로·질의를 붙이지 않는다 |
 | `STORAGE_S3_BUCKET` | `STORAGE_REMOTE=s3`일 때 | 켜면 필수 | 버킷 이름(소문자·숫자·`.`·`-`, 3~63자) |
 | `STORAGE_S3_ACCESS_KEY_ID`, `STORAGE_S3_SECRET_ACCESS_KEY` | `STORAGE_REMOTE=s3`일 때 | 켜면 필수 | 보관소 API 토큰의 접근 키 ID·비밀 키. 오류 문장·로그에 나오지 않는다(docs/security.md) |

@@ -1,8 +1,9 @@
-"""The ``collect`` command: ``python -m research_desk collect [options]``.
+"""The ``collect`` command: ``python -m research_desk collect [options]``, and the
+``pdfs audit | push | verify`` commands (``collector/archive.py``).
 
-``register(subparsers)`` adds the subcommand. Parsing sets ``args.func`` to
-``collect``; the entry point calls ``args.func(args)`` and exits with the
-code it returns.
+``register(subparsers)`` adds ``collect``; ``register_pdfs(subparsers)`` adds ``pdfs``.
+Parsing sets ``args.func``; the entry point calls ``args.func(args)`` and exits with the
+code it returns. ``archive`` is imported only when a ``pdfs`` command runs.
 
 Exit codes (collector design §5.5):
   0 = complete success (no failures, possibly nothing to do)
@@ -62,6 +63,65 @@ def register(subparsers) -> argparse.ArgumentParser:
     )
     p.set_defaults(func=collect)
     return p
+
+
+DEFAULT_PUSH_CONCURRENCY = 8
+MAX_PUSH_CONCURRENCY = 32   # below the S3 client's connection pool (core.pdfstore)
+PDFS_DESCRIPTION = ('수집한 PDF를 원격 PDF 보관소(STORAGE_REMOTE=s3)로 옮기고 확인합니다. '
+                    'stdout에 JSON 보고 하나, 진행은 stderr. 종료 코드 0 문제 없음 / 1 문제 있음·중단 / '
+                    '4 준비 문제.')
+
+
+def _at_least(minimum: int, maximum: int | None = None):
+    def parse(text: str) -> int:
+        try:
+            value = int(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f'정수가 아닙니다: {text!r}') from None
+        if value < minimum or (maximum is not None and value > maximum):
+            limits = f'{minimum}~{maximum}' if maximum is not None else f'{minimum} 이상'
+            raise argparse.ArgumentTypeError(f'{limits}이어야 합니다: {value}')
+        return value
+    return parse
+
+
+def register_pdfs(subparsers) -> argparse.ArgumentParser:
+    """Add ``pdfs`` and its subcommands ``audit``, ``push``, ``verify``."""
+    pdfs = subparsers.add_parser('pdfs', help='수집한 PDF 반출·확인: audit, push, verify',
+                                 description=PDFS_DESCRIPTION)
+    sub = pdfs.add_subparsers(dest='pdfs_command', required=True)
+    audit = sub.add_parser(
+        'audit', help='DB 행과 저장 폴더의 PDF를 맞춰 봅니다(원격 보관소 설정은 보지 않음)',
+        description='reports 행마다 저장 폴더(STORAGE_BASE_DIR)에 PDF가 있는지, 크기가 같은지 봅니다.')
+    audit.add_argument('--hash', action='store_true',
+                       help='파일을 모두 읽어 SHA-256도 DB와 비교합니다(느림)')
+    audit.set_defaults(func=pdfs_command)
+    push = sub.add_parser(
+        'push', help='저장 폴더의 PDF를 원격 보관소에 올립니다(없거나 다른 것만)',
+        description='보관소에 없거나, 크기가 다르거나, ETag가 로컬 MD5와 다른 PDF만 올립니다. '
+                    '올리기 전에 로컬 파일의 SHA-256이 DB와 같은지 확인합니다. 다시 돌려도 안전합니다.')
+    push.add_argument('--dry-run', action='store_true', help='올리지 않고 올릴 것만 셉니다')
+    push.add_argument('--limit', type=_at_least(1), default=None, metavar='N',
+                      help='이번 실행에서 올리기를 시작할 파일 수 상한(시험용)')
+    push.add_argument('--concurrency', type=_at_least(1, MAX_PUSH_CONCURRENCY),
+                      default=DEFAULT_PUSH_CONCURRENCY, metavar='N',
+                      help=f'동시에 올리는 수(기본 {DEFAULT_PUSH_CONCURRENCY}, 최대 {MAX_PUSH_CONCURRENCY})')
+    push.set_defaults(func=pdfs_command)
+    verify = sub.add_parser(
+        'verify', help='DB 행과 원격 보관소를 맞춰 봅니다(있음·크기·ETag, 표본 내려받기)',
+        description='reports 행마다 보관소에 PDF가 있는지, 크기가 같은지, 로컬 파일이 있으면 '
+                    'ETag가 로컬 MD5와 같은지 봅니다.')
+    verify.add_argument('--sample', type=_at_least(0), default=0, metavar='N',
+                        help='무작위 N개와 이름이 까다로운 것·가장 큰 것을 내려받아 SHA-256을 DB와 비교합니다')
+    verify.set_defaults(func=pdfs_command)
+    return pdfs
+
+
+def pdfs_command(args: argparse.Namespace) -> int:
+    """Run ``pdfs <subcommand>`` (``collector/archive.py``); return the exit code."""
+    from research_desk.collector import archive
+
+    return archive.main(args)
 
 
 def setup_logging(verbose: bool, level_str: str = 'INFO') -> None:

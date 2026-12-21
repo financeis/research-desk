@@ -7,18 +7,19 @@ Ported from langgraph_tagger/tests/test_cli.py:
 New:
 - ``--help`` exits 0 on every command; no command, an unknown command and bad arguments are
   argparse's usage error: exit 2 with the usage, no command run;
-- the help lists the commands in the order ``{collect,tag,web,stocks,prices,peers,flows}``;
+- the help lists the commands in the order ``{collect,tag,web,stocks,prices,peers,flows,pdfs}``;
   ``prices``, ``peers`` and ``flows`` come through their feature windows' ``register_jobs``
   (docs/standards.md, 명령이 있는 기능의 창구);
 - a command's exit code comes back from ``main`` (collect without settings: 1, tag inspect without
-  SUPABASE_DB_URL: 4, prices update / peers build / peers inspect / flows update without DB
-  settings: 4) and,
+  SUPABASE_DB_URL: 4, prices update / peers build / peers inspect / flows update / pdfs audit /
+  push / verify without DB settings: 4) and,
   through ``python -m research_desk`` in a fresh process, becomes the process's exit code;
   without a command the process loads none of spec §13's list: neither FastAPI nor uvicorn nor
   ``research_desk.web.app`` (only ``web`` does, when it runs), nor LangGraph (only ``tag run`` /
   ``tag escalate``, when they tag rows), nor pymongo, nor the peers web side
   (``research_desk.features.peers.router`` / ``.service``), nor the flows web side
-  (``research_desk.features.flows.router``);
+  (``research_desk.features.flows.router``), nor boto3 / botocore, nor the ``pdfs`` commands'
+  module (``research_desk.collector.archive``);
 - ``web``: the address line of the view, then the app of ``create_app()`` served on
   127.0.0.1:8520 (``uvicorn.run`` replaced: no server starts), exit 0;
 - ``stocks set-version``: the new version on stdout and exit 0, the version file with that version
@@ -149,13 +150,14 @@ def test_the_help_lists_every_command(capsys):
         main(['--help'])
     out = capsys.readouterr().out
     assert out.startswith('usage: research_desk ')
-    assert '{collect,tag,web,stocks,prices,peers,flows}' in out
+    assert '{collect,tag,web,stocks,prices,peers,flows,pdfs}' in out
 
 
 COMMANDS = [[], ['collect'], ['tag'], ['tag', 'run'], ['tag', 'inspect'], ['tag', 'escalate'],
             ['tag', 'reset-worker'], ['tag', 'requeue'], ['web'], ['stocks'], ['stocks', 'set-version'],
             ['prices'], ['prices', 'update'], ['peers'], ['peers', 'build'], ['peers', 'inspect'],
-            ['flows'], ['flows', 'update']]
+            ['flows'], ['flows', 'update'], ['pdfs'], ['pdfs', 'audit'], ['pdfs', 'push'],
+            ['pdfs', 'verify']]
 
 
 @pytest.mark.parametrize('command', COMMANDS, ids=lambda command: ' '.join(command) or 'research_desk')
@@ -227,6 +229,12 @@ USAGE_ERRORS = {
     'flows update: a bad code': ['flows', 'update', '--codes', '12345'],
     'flows update: --codes without a value': ['flows', 'update', '--codes'],
     'flows update: an extra argument': ['flows', 'update', 'extra'],
+    'pdfs: no subcommand': ['pdfs'],
+    'pdfs: unknown subcommand': ['pdfs', 'bogus'],
+    'pdfs push: a limit below 1': ['pdfs', 'push', '--limit', '0'],
+    'pdfs push: too many at once': ['pdfs', 'push', '--concurrency', '33'],
+    'pdfs verify: not a number': ['pdfs', 'verify', '--sample', 'x'],
+    'pdfs audit: unknown option': ['pdfs', 'audit', '--bogus'],
 }
 
 
@@ -256,8 +264,12 @@ def test_a_commands_exit_code_comes_back_from_main(capsys):
     (['peers', 'inspect'], f'{DB_REASON}\n'),
     (['flows', 'update'], f'수급 갱신을 시작하지 않았습니다. 이유: {DB_REASON}\n'),
     (['flows', 'update', '--codes', '005930'], f'수급 갱신을 시작하지 않았습니다. 이유: {DB_REASON}\n'),
+    (['pdfs', 'audit'], f'PDF 명령(pdfs audit)을 시작하지 않았습니다. 이유: {DB_REASON}\n'),
+    (['pdfs', 'push'], f'PDF 명령(pdfs push)을 시작하지 않았습니다. 이유: {DB_REASON}\n'),
+    (['pdfs', 'verify', '--sample', '3'],
+     f'PDF 명령(pdfs verify)을 시작하지 않았습니다. 이유: {DB_REASON}\n'),
 ], ids=['prices update', 'prices update --codes', 'peers build', 'peers inspect', 'flows update',
-        'flows update --codes'])
+        'flows update --codes', 'pdfs audit', 'pdfs push', 'pdfs verify'])
 def test_the_feature_commands_run_through_main_and_exit_4_when_not_ready(argv, err, capsys):
     # Without DB settings each stops at its first start-up check, before any connection.
     assert main(argv) == 4
@@ -288,6 +300,8 @@ def test_python_m_research_desk_without_a_command_exits_2_and_loads_no_web_packa
     assert 'research_desk.tagger.orchestrator' not in imported
     # tag requeue's module (and PyMuPDF with it) loads only when tag requeue runs.
     assert 'research_desk.tagger.requeue' not in imported
+    # the pdfs commands' module loads only when one of them runs
+    assert 'research_desk.collector.archive' not in imported
     assert not {name for name in imported if name.split('.')[0] == 'langgraph'}
     assert 'LangChainPendingDeprecationWarning' not in result.stderr
     # spec §13's whole list: MongoDB and the peers web side load only when a command runs too

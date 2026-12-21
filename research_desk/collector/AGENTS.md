@@ -1,11 +1,12 @@
-# research_desk/collector/ — 텔레그램 채널의 PDF를 저장 폴더와 `reports` 행(`pending`)으로 모으는 수집기
+# research_desk/collector/ — 텔레그램 채널의 PDF를 저장 폴더와 `reports` 행(`pending`)으로 모으는 수집기, 모은 PDF를 원격 보관소로 옮기는 `pdfs`
 
 ## 맡는 일
 
 - `collect` 명령. `cli.register(subparsers)`가 입구에 붙이고, `args.func`(`cli.collect`)가 종료 코드를 돌려준다. 옵션은 `--cutoff-days N`·`--backfill-days N`(같이 쓰면 argparse가 2로 끝냄), `--dry-run`, `-v/--verbose`.
+- `pdfs audit | push | verify` 명령(`archive.py`). `cli.register_pdfs(subparsers)`가 입구에 붙이고, `args.func`(`cli.pdfs_command`)가 `archive`를 그때 불러 `archive.main(args)`의 종료 코드를 돌려준다. 모은 PDF(저장 폴더)를 원격 PDF 보관소로 옮기고(`push`), DB 행과 폴더(`audit`)·보관소(`verify`)를 맞춰 본다. 아래 "`pdfs` 명령".
 - 텔레그램 접속(Telethon)과 로그인 세션 파일 `sessions/<TELEGRAM_SESSION_NAME>.session`(기본 이름 `samstudy`).
 - PDF 파일: `STORAGE_BASE_DIR`(기본 `./reports`) 아래 `<메시지 번호>_<정리한 원래 이름>`. 원격 PDF 보관소가 켜져 있으면(`STORAGE_REMOTE=s3`) 같은 파일을 보관소에도 올린다(`Storage.upload_pdf` → `core.pdfstore.upload_pdf`, 이름은 `<STORAGE_S3_PREFIX><file_path>`).
-- `reports` 표의 수집 몫: 새 행 쓰기, 채널 라벨별로 이미 받은 메시지 번호 전체와 가장 큰 번호 읽기.
+- `reports` 표의 수집 몫: 새 행 쓰기, 채널 라벨별로 이미 받은 메시지 번호 전체와 가장 큰 번호 읽기, `pdfs`가 쓰는 모든 행의 파일 칸(`id`, `file_path`, `file_size_bytes`, `file_hash_sha256`) 읽기.
 - `failed_attempts` 표 전부(주인은 이 칸뿐): 실패 기록, 다음 실행의 재시도, 정리.
 - 설정: 필수 `TELEGRAM_API_ID`·`TELEGRAM_API_HASH`·`TELEGRAM_CHANNEL`·`SUPABASE_URL`·`SUPABASE_SERVICE_KEY`, 선택 `TELEGRAM_CHANNEL_ID`·`TELEGRAM_SESSION_NAME`·`STORAGE_BASE_DIR`·`INITIAL_CUTOFF_DAYS`(30)·`MAX_CONCURRENT_DOWNLOADS`(4)·`LOG_LEVEL`(INFO), 원격 PDF 보관소 `STORAGE_REMOTE`·`STORAGE_S3_*`(`core.pdfstore`가 읽고 확인한다).
 
@@ -46,8 +47,20 @@
 **파일 먼저, 보관소 사본, 행은 마지막**
 
 - `<이름>.partial`에 쓰고 `os.replace`로 바꾼다(같은 이름은 덮어쓰고, 지난번에 남은 `.partial`도 덮인다). 그다음 저장된 파일로 SHA-256(소문자 16진수)과 크기를 재고, 원격 PDF 보관소가 켜져 있으면 그 파일을 올리고(작업 스레드에서 `await asyncio.to_thread(storage.upload_pdf, file_path, 저장 경로)`, PUT 한 번 + Content-MD5 — 보관소가 받은 내용이 다르면 거절한다), 마지막에 행을 쓴다. 꺼져 있으면 올리기는 아무것도 하지 않는다.
-- 이 순서를 뒤집으면 안 된다. 행 없는 파일(과 사본)은 다음 재시도가 덮어쓰면 끝나지만, 파일 없는 행은 분류기에서 `first_page_unreadable`(검토 대기열), 웹에서 404가 된다. 그래서 보관소를 켠 뒤 수집한 행은 보관소에도 PDF가 있다(그 전에 모은 것은 따로 올려 채운다).
+- 이 순서를 뒤집으면 안 된다. 행 없는 파일(과 사본)은 다음 재시도가 덮어쓰면 끝나지만, 파일 없는 행은 분류기에서 `first_page_unreadable`(검토 대기열), 웹에서 404가 된다. 그래서 보관소를 켠 뒤 수집한 행은 보관소에도 PDF가 있다(그 전에 모은 것은 `pdfs push`로 올려 채운다).
 - 올리기가 실패하면(`core.pdfstore.StorageUnavailable`: 접속·권한·보관소 오류, 내용 불일치) 예외가 그대로 올라가 다른 실패와 똑같이 그 메시지의 `failed_attempts` 행이 되고, `reports` 행은 쓰지 않는다. 다음 수집의 재시도가 텔레그램에서 다시 받아 다시 올린다. 기록되는 `error_message`는 그 예외의 문장 그대로이고, 보관소 주소·키는 `core.pdfstore`가 `***`로 가린다.
+
+**`pdfs` 명령(모은 PDF를 원격 보관소로)**
+
+- 셋 다 AI를 부르지 않고 DB에 쓰지 않는다. `reports`를 `Storage.report_files_page`로 1000행씩 `id` 순으로 읽는다(`gt(id, 마지막 id)`·`order(id)`·`limit(1000)`, 페이지마다 새 조회, 빈 페이지가 나올 때까지). `.range()`가 아니라 `id` 기준으로 넘기는 이유: 도는 사이 수집이 새 행을 넣어도 페이지가 밀리지 않고, Supabase가 한 번에 1000행보다 적게 줘도(max-rows) 빠뜨리지 않는다.
+- 행의 파일 이름은 `core.pdfstore.object_name(file_path)`(저장 폴더 가두기 + `.pdf` 검사, 웹·분류기와 같은 규칙)로 만들고, 로컬 파일은 `STORAGE_BASE_DIR/<이름>`이다. `file_path`가 비었거나 밖을 가리키면 `bad_path`, 같은 이름을 가리키는 두 번째 행부터는 `duplicate_path`(`audit`은 문제, `push`·`verify`는 알림 — 파일은 한 번만 다룬다).
+- `audit [--hash]`: 행마다 파일 있음(`missing`)·크기(`size_mismatch`), `--hash`면 SHA-256(`hash_mismatch`, 크기가 같을 때만). 행이 가리키지 않는 폴더의 파일은 `notices.local_only`(문제가 아님). 보관소 설정은 보지 않는다 — 보관소를 켜기 전, 원본 PC에서 먼저 돌린다(보관소를 켠 PC의 저장 폴더는 캐시라 받지 않은 파일이 모두 `missing`이다).
+- `push [--dry-run] [--limit N] [--concurrency N]`: 먼저 보관소 목록(ListObjectsV2, 이름·크기·ETag)을 한 번 읽고, 행마다 파일을 한 번 읽어 SHA-256과 MD5를 같이 잰다. SHA-256이 DB와 다르면 올리지 않고 `hash_mismatch`(행에 SHA-256이 없으면 크기로, `size_mismatch`). 보관소에 같은 크기·ETag가 그 MD5인 것이 있으면 `already`, 아니면 올린다(`reasons`: 없음 `missing`·크기 다름 `size`·ETag 다름 `etag`, 여러 조각으로 올라간 개체의 ETag는 늘 다르므로 한 번에 다시 올라간다). 올리기는 `core.pdfstore.put_file`(PUT 한 번 + Content-MD5, 돌려준 ETag 확인) 하나뿐이다. 다시 돌려도 남은 것만 올린다.
+- `--limit N`은 올리기를 시작한 파일 수 상한이다(넘는 것은 `deferred`, 보지 못한 것은 `unchecked`). 동시에 올리는 수는 기본 8, 최대 32(보관소 연결 묶음 40보다 작게). `--dry-run`은 올리지 않고 `would_upload`로 센다.
+- 멈춤: Ctrl+C는 새 파일을 시작하지 않고, 올리던 것이 끝나길 기다린 뒤 그때까지의 JSON(`"interrupted": true`)을 내고 1. 올리기가 20번 잇달아(그 사이 성공 없이) 실패하면 같은 방식으로 멈춘다(`"stopped": "upload_failures"`, stderr 한 줄). 작업 스레드를 기다릴 때 0.5초씩 끊어 기다리는 것은 윈도우에서 Ctrl+C가 바로 먹게 하려는 것이다.
+- `verify [--sample N]`: 목록을 한 번 읽고, 행마다 있음(`missing_remote`)·크기(DB 값과, `size_mismatch`)·이 PC에 파일이 있으면 ETag가 그 MD5인지(`etag_mismatch`, 예에 `multipart`) 본다. ETag를 비교한 수는 `etag_checked`, 파일이 없어 크기만 본 수는 `size_only`. 행이 가리키지 않는 보관소 개체는 `notices.remote_only`. `--sample N`은 까다로운 이름(`+`, `%`, `&`, `#`, 빈칸, 풀어 쓴 한글 자모 — 종류마다 `id`가 가장 작은 것 하나)과 가장 큰 개체, 그리고 무작위 N개를 임시 폴더에 받아(`core.pdfstore.download_to`, 받은 뒤 바로 지움) SHA-256을 DB와 비교한다(`sample_mismatch`·`sample_failed`).
+- 출력: stdout에 JSON 하나(키는 `docs/contracts.md`의 "`pdfs` 보고"). 콘솔이 못 보여 주는 글자가 있으면 같은 JSON을 `\uXXXX`로 낸다. stderr에는 5초에 한 번 진행 줄(`pdfs <하위 명령>: …`)만 — 파일 이름을 넣지 않는다. 예(`examples`)는 종류마다 20개까지이고 행이면 `id`·`file_path`가 들어간다(이 PC 터미널에만 보인다).
+- 종료 코드: 0 문제 없음, 1 문제 있음·중단·멈춤·실행 중 오류(보관소 목록을 못 읽음 등 — stdout 비움, stderr `PDF 명령(pdfs <하위 명령>)을 마치지 못했습니다: <예외 이름>: <내용>`, 보관소 주소·키는 `core.pdfstore`가 가린다), 4 준비 문제(`PDF 명령(pdfs <하위 명령>)을 시작하지 않았습니다. 이유: <이유>` — DB 설정 없음, `push`·`verify`는 보관소 설정이 틀림·꺼져 있음·boto3 없음). `collect`와 달리 4를 쓴다. 보관소 열쇠가 틀린 것(`AccessDenied`·`InvalidAccessKeyId`)은 접속해 봐야 알 수 있어 4가 아니라 실행 중 오류 1이다.
 
 **어디서부터 받나**
 
@@ -74,7 +87,7 @@
 
 **가벼운 등록과 설정 읽기**
 
-- 입구는 어떤 명령이든 모든 명령을 등록하므로 `collector.cli`의 최상위 import는 가볍게 둔다. `collector.cli` 자체는 `telethon`·`supabase`·`asyncpg`를 불러오지 않는다(테스트가 새 프로세스로 확인한다). Telethon은 `TelegramClient.__init__` 안에서, `core.db`는 `build_storage` 안에서 import한다. `core.pdfstore`는 최상위에서 불러도 가볍다(boto3는 보관소에 처음 접속할 때 그 안에서 불러온다). 지금은 분류기 쪽(`tagger.cli`)이 `core.db`를 통해 supabase·asyncpg를 이미 모든 명령에서 불러오지만, 텔레그램 라이브러리는 `collect`가 돌 때만 올라온다. 모듈 최상위로 올리면 테스트가 실패한다.
+- 입구는 어떤 명령이든 모든 명령을 등록하므로 `collector.cli`의 최상위 import는 가볍게 둔다. `collector.cli` 자체는 `telethon`·`supabase`·`asyncpg`를 불러오지 않는다(테스트가 새 프로세스로 확인한다). Telethon은 `TelegramClient.__init__` 안에서, `core.db`는 `build_storage` 안에서 import한다. `core.pdfstore`는 최상위에서 불러도 가볍다(boto3는 보관소에 처음 접속할 때 그 안에서 불러온다). `pdfs` 명령 모듈 `archive`는 `cli.pdfs_command` 안에서만 불러온다(테스트가 확인한다). 지금은 분류기 쪽(`tagger.cli`)이 `core.db`를 통해 supabase·asyncpg를 이미 모든 명령에서 불러오지만, 텔레그램 라이브러리는 `collect`가 돌 때만 올라온다. 모듈 최상위로 올리면 테스트가 실패한다.
 - 설정은 `collect`가 시작할 때 `load_config()`가 읽는다(`core.settings.load_env()`로 `.env`를 다시 읽되, 이미 있는 환경 변수가 이긴다). import 시점에는 읽지 않는다.
 - `sessions/`와 `./reports` 같은 상대 경로는 현재 폴더 기준이다. 명령은 저장소 루트에서 실행한다.
 
@@ -82,13 +95,14 @@
 
 - **층.** `cli.collect`: 설정 → 로그 설정 → `asyncio.run(_amain)`. `_amain`만 진짜 `TelegramClient`(`async with`: `start()` → `disconnect()`)와 `build_storage(...)`를 만들어 `run.run(client, storage, config, backfill_days)` 또는 `_dry_run`에 넘긴다. `run.py`는 구체 클래스를 모르고 같은 이름의 메서드만 부른다 — 수집 규칙은 `run.py`에, 진짜 접속은 `_amain`에만 둔다.
 - **설정.** `settings.load_config()` → 바꿀 수 없는 `Config`. 필수 값은 `core.settings.required`(빈 값도 누락 → `MissingSetting`), 숫자는 `core.settings.get_int`(빈 값도 `ValueError`), 선택 숫자 `TELEGRAM_CHANNEL_ID`는 `_optional_int`(비면 None). 끝에 `core.pdfstore.remote_settings()`로 원격 보관소 설정을 확인한다(`StorageConfigError`). 이 칸의 준비 실패는 `MissingSetting`·`StorageConfigError` → `Config error` → 1이고, 웹 기능의 `core.settings.NotReady`나 종료 코드 4는 쓰지 않는다.
-- **DB.** supabase-py 조회 사슬(`table().select().eq().order().range()`/`limit()`, `upsert`, `insert`, `update`, `delete`)은 `storage.Storage`에만 둔다. 서비스 키로 접속한다(RLS 우회). `upsert_failed_attempt`는 `attempt_count`를 +1 하려고 읽은 뒤 insert/update를 하는 두 번 왕복이다.
+- **DB.** supabase-py 조회 사슬(`table().select().eq().order().range()`/`limit()`, `upsert`, `insert`, `update`, `delete`)은 `storage.Storage`에만 둔다(`pdfs`의 `id` 순 페이지 `report_files_page`도 여기 있다). 서비스 키로 접속한다(RLS 우회). `upsert_failed_attempt`는 `attempt_count`를 +1 하려고 읽은 뒤 insert/update를 하는 두 번 왕복이다.
 - **로그.** `setup_logging`이 stderr로 `basicConfig`를 건다(형식 `%(asctime)s %(levelname)-8s %(name)-10s %(message)s`). `-v`는 DEBUG, 모르는 `LOG_LEVEL`은 INFO. 설정 누락 문구는 로그 설정 전에 `print`로 나간다.
 - **세션.** 세션 파일이 없거나 지워지면 `start()`가 터미널에서 전화번호와 인증 코드를 묻는다. 입력할 사람이 없는 실행(예약 작업 등)은 거기서 멈춘다. 세션 폴더는 `TelegramClient`가 만든다.
 - **더할 때.** 수집 칸을 늘리면 `_process_one_message`의 dict, 새 `migrations/` 파일, 그리고 upsert가 충돌 때 그 칸을 덮는다는 점을 함께 본다. 새 설정은 `settings.py`와 테스트의 `COLLECTOR_ENV_VARS`에 같이 넣는다. 새 실행 방식은 `run()`과 `_dry_run()` 양쪽에 넣는다.
 
 ## 테스트
 
+- **`pdfs` 확인할 것**(`tests/test_archive.py`). 준비 문제 4의 문구와 순서(DB → 보관소, `audit`은 보관소 설정을 안 봄), 인자 오류 2, `id` 순 페이지(페이지마다 새 조회, max-rows가 1000보다 작아도 빠짐 없음), 문제·알림 종류별 건수와 예 20개 상한, `push`의 다시 돌리기(남은 것만), 크기·ETag 다름·여러 조각 ETag 다시 올리기, SHA-256이 다른 파일은 안 올림, `--limit`·`--dry-run`, 작업 스레드, 올리기 실패의 문장(키·주소 없음)과 잇단 실패 멈춤, Ctrl+C 뒤 보고, 목록 실패 한 줄, `verify`의 셈과 표본(까다로운 이름·가장 큰 것·풀어 쓴 한글 이름 그대로), 콘솔이 못 보여 주는 이름의 JSON. 가짜 `reports`는 `core.db.supabase_client` 자리에, 버킷은 `core/tests/fake_s3.remote_store`로 끼운다. 진행 줄에 파일 이름이 없는지도 본다.
 - **확인할 것.** 종료 코드(0/1/2, 설정 누락 문구와 확인 순서, 보관소 설정 오류 문구, 비어 있는 stdout), 저장 → 지문 → 보관소 올리기(작업 스레드) → 행 순서와 올리기 실패의 `failed_attempts`(키·주소 없음), 첫 실행·일반·되감기·미리 보기가 부르는 조회 함수와 인자, 건너뛰기 목록(A단계 뒤에 읽고 실패 번호 포함), A단계의 정리·성공·실패, 경고 기준 10, 파일 이름·원래 이름·SHA-256·크기, 라벨과 숫자 ID 분리, 세마포어 상한, 1000행 페이지, upsert 키와 칸, 가벼운 등록.
 - **밀폐.**
   - `research_desk/conftest.py`가 모든 테스트에서 `.env` 읽기를 끈다(`core.settings.ENV_FILE_ENABLED`). `.env` 동작은 `env_file` 픽스처(임시 `.env`)로만 시험한다.

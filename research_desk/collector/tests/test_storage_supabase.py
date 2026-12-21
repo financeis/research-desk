@@ -175,6 +175,24 @@ def test_remove_failed_attempt_deletes_by_the_message_key(tmp_path):
                                                 ('eq', ('message_id', 5), {})])]
 
 
+def test_report_files_page_reads_the_file_columns_after_an_id(tmp_path):
+    sb = FakeSupabase(lambda table, ops: [{'id': 8, 'file_path': '8_a.pdf'}])
+    storage = Storage(sb, tmp_path)
+
+    assert storage.report_files_page(None, 1000) == [{'id': 8, 'file_path': '8_a.pdf'}]
+    assert storage.report_files_page(8, 500) == [{'id': 8, 'file_path': '8_a.pdf'}]
+
+    select = ('select', ('id,file_path,file_size_bytes,file_hash_sha256',), {})
+    assert sb.executed == [
+        ('reports', [select, ('order', ('id',), {}), ('limit', (1000,), {})]),
+        ('reports', [select, ('gt', ('id', 8), {}), ('order', ('id',), {}), ('limit', (500,), {})]),
+    ]
+
+
+def test_report_files_page_of_an_empty_answer_is_an_empty_list(tmp_path):
+    assert Storage(FakeSupabase(lambda table, ops: None), tmp_path).report_files_page(3) == []
+
+
 def test_build_storage_creates_the_client_through_core_db(monkeypatch, tmp_path):
     from research_desk.core import db
 

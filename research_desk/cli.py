@@ -11,8 +11,11 @@ Every command is registered here, in one place, by its area's registration funct
 - ``peers build [--fiscal-year N] [--codes …] [--limit n] [--pilot]`` / ``peers inspect``: the
   peers window's ``register_jobs``
 - ``flows update [--codes …]``: the flows window's ``register_jobs``
+- ``pdfs audit [--hash]`` / ``pdfs push [--dry-run] [--limit N] [--concurrency N]`` /
+  ``pdfs verify [--sample N]``: ``research_desk.collector.cli.register_pdfs`` (the collected PDFs
+  and the remote PDF store; ``collector/archive.py`` loads only when one runs)
 
-The help lists them in that order: ``{collect,tag,web,stocks,prices,peers,flows}``.
+The help lists them in that order: ``{collect,tag,web,stocks,prices,peers,flows,pdfs}``.
 
 A new background command is its area's ``register`` function plus one line in ``build_parser``.
 A feature's command comes through its window (``from research_desk.features.<feature> import
@@ -31,7 +34,7 @@ No command, an unknown command or bad arguments: argparse's usage message and ex
 ``--help`` on any command: 0. Exit code 4 means "not ready": a problem that stays until a setting
 or file is fixed (a missing setting, a stock list that does not match its version); nothing was
 changed. A state that clears by waiting (another job running, e.g. ``tag requeue --apply`` while a
-backfill runs) is 1, not 4. ``tag``, ``stocks``, ``prices``, ``peers`` and ``flows`` use 4.
+backfill runs) is 1, not 4. ``tag``, ``stocks``, ``prices``, ``peers``, ``flows`` and ``pdfs`` use 4.
 
 ``stocks set-version`` (spec §8) records the stock list's content hash under the version
 ``KRX@<as-of>``, the as-of date of the stock data. It re-reads ``.env``, takes ``KRX_CSV_PATH``
@@ -49,6 +52,7 @@ import sys
 from typing import Optional, Sequence
 
 from research_desk.collector.cli import register as register_collect
+from research_desk.collector.cli import register_pdfs
 from research_desk.core import settings
 from research_desk.domain.stocks import StockListError, write_version
 from research_desk.features.flows import register_jobs as register_flows
@@ -99,6 +103,7 @@ def build_parser() -> argparse.ArgumentParser:
     register_prices(commands)
     register_peers(commands)
     register_flows(commands)
+    register_pdfs(commands)
     return parser
 
 

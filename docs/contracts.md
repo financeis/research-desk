@@ -185,6 +185,9 @@
 | `peers build` | `--fiscal-year N`(기본 `PEERS_FISCAL_YEAR`), `--codes 005930,080220`(쉼표·공백으로 나눔, 대문자로 바꿈, 숫자·영문 대문자 6자리가 아니면 2), `--limit n`(1 이상 정수, 대상 중 종목코드 순 앞 n곳), `--pilot` | stdout에 요약 JSON `{"build_id", "status", "fiscal_year", "profile_version", "embed_model", "eligible", "profiled", "failed", "reused", "extracted", "kept_previous": [{"stock_code", "reason"}], "embedded": {"companies", "segments"}, "tokens": {"input", "output", "embedding"}}`. `--pilot`은 그 앞에 대상 회사마다 회사·부문 유사도 상위 10 표를 찍는다. 대상이 아닌 `--codes`는 stderr `대상이 아니어서 뺀 종목: …` | 0 done·pilot / 1 incomplete·대상 없음·분류 작업 진행 중·다른 빌드 진행 중·실행 중 오류·Ctrl+C / 4 준비 문제 |
 | `flows update` | `--codes 005930,080220`(확인용. 형식은 `prices update`와 같다) | 전체 실행: 끝에 요약 한 줄 `수급 갱신 {완료\|일부 완료\|실패}({ok\|partial\|failed}): 기준일 {YYYY-MM-DD\|없음}, 성공 N종목, 실패 M종목, 순위 매긴 날 K일[. 설명]` — ok·partial은 stdout, failed는 stderr. `--codes`: stdout에 종목별 JSON `{코드: {"as_of", "window_days", "amounts": {주체 키: 원}, "ranks": {주체 키: 정수\|null}, "short_history", "institution_gap": 백만 원} \| {"error": 이유}}`(`ranks`는 창이 60일 미만이면 모두 null, `institution_gap`은 (금융투자 + 보험 + 투신 + 사모 + 은행 + 기타금융 + 연기금) − 기관합계), 이어서 요약 한 줄 `확인용 실행이라 아무것도 저장하지 않았습니다: 기준일 …, 받음 N종목, 못 받음 M종목`(모두 받으면 stdout, 아니면 stderr) | 0 ok·partial(`--codes`는 모두 받음) / 1 failed·시작 거절·접근 토큰 실패·실행 중 오류(`--codes`는 하나라도 못 받음) / 4 준비 문제. Ctrl+C는 `prices update`와 같다 |
 | `peers inspect` | 없음 | `{"profiles": [{"fiscal_year", "profile_version", "status", "count", "input_tokens", "output_tokens"}], "tokens": {"input", "output"}, "builds": [최근 빌드 10개, 백분위표·용어표 제외]}` | 0 / 4(DB 설정 없음) |
+| `pdfs audit` | `--hash`(파일을 모두 읽어 SHA-256도 DB와 비교) | stdout에 JSON 하나(아래 "`pdfs` 보고"). 진행은 stderr(파일 이름 없음). 보관소 설정은 보지 않는다 | 0 문제 없음 / 1 문제 있음·중단·실행 중 오류 / 4 준비 문제 / 2 인자 오류 |
+| `pdfs push` | `--dry-run`, `--limit N`(1 이상), `--concurrency N`(1~32, 기본 8) | 같음 | 같음(올리기가 잇달아 실패해 멈춰도 1) |
+| `pdfs verify` | `--sample N`(0 이상, 기본 0) | 같음 | 같음 |
 
 ### 분류 배치 보고 (`tag run`, `tag escalate`)
 
@@ -208,6 +211,19 @@
 - stdout이 저장된 값의 글자를 못 보여 주는 코드 페이지면 같은 JSON을 `\uXXXX`로 이스케이프해 낸다.
 - 1로 끝날 때 stderr 한 줄: `백업 파일을 쓰지 못해 아무것도 바꾸지 않았습니다: <이유>` / `되돌린 행 수(<n>)가 다시 확인한 행 수(<m>)와 달라 모두 취소했습니다. 아무것도 바뀌지 않았습니다.` / `tag requeue를 마치지 못했습니다: <예외 이름>: <내용>`.
 - 조건이 없으면 사용법과 함께 `대상 조건을 하나 이상 고르세요: --unreadable, --publisher-not-in-dictionary, --publisher-filename-mismatch, --publisher-type-mismatch, --krx-unmatched`, 종료 코드 2.
+
+### `pdfs` 보고 (`pdfs audit`, `pdfs push`, `pdfs verify`)
+
+셋 다 AI를 부르지 않고 DB에 쓰지 않는다. 끝까지 돌면(Ctrl+C·멈춤 포함) stdout에 JSON 하나를 낸다.
+- 공통 키: `command`(`audit`·`push`·`verify`), 아래 명령별 키, `problems{종류: 건수}`(명령마다 정해진 종류가 0이어도 모두 나온다), `problem_total`, `notices{종류: 건수}`(문제가 아닌 알림), `examples{종류: [예, 최대 20개]}`(건수가 있는 종류만. 행이면 `{"id", "file_path", …}`), `interrupted`(Ctrl+C로 멈췄으면 `true`), `stopped`(`null` 또는 `"upload_failures"`).
+- 공통 문제·알림: `bad_path`(`file_path`가 비었거나 저장 폴더 밖이거나 `.pdf`가 아님), `duplicate_path`(앞 행과 같은 파일을 가리키는 행, 예에 `same_as_id`. `audit`은 문제, `push`·`verify`는 알림), `no_db_hash`(행에 SHA-256이 없음, 알림).
+- `audit`: `rows`(DB 행 수), `files`(겹치지 않는 올바른 경로 수), `hash_checked`, `storage_dir_exists`, `present`(파일이 있는 수), `db_bytes`(DB 크기 합). 문제 `bad_path`, `duplicate_path`, `missing`, `read_failed`(예에 `error`), `size_mismatch`(`db_size`, `local_size`), `hash_mismatch`(`--hash`만, 크기가 같을 때). 알림 `local_only`(어느 행도 가리키지 않는 저장 폴더의 파일, 예는 `{"file"}`), `no_db_size`, `no_db_hash`(`--hash`만).
+- `push`: `dry_run`, `limit`(없으면 `null`), `concurrency`, `rows`, `files`, `remote_before`(시작 때 보관소 개체 수), `uploaded`, `uploaded_bytes`, `would_upload`(`--dry-run`), `already`(같은 크기·ETag가 파일 MD5인 개체가 이미 있음), `reasons{missing, size, etag}`(올린·올릴 이유: 없음·크기 다름·ETag 다름), `deferred`(올릴 것이지만 `--limit`을 넘음), `unchecked`(한도·중단·멈춤으로 보지 못함), `limit_reached`. 문제 `bad_path`, `missing_local`, `read_failed`, `size_mismatch`(행에 SHA-256이 없을 때 크기로), `hash_mismatch`(파일이 DB와 달라 올리지 않음, `db_size`·`local_size`), `upload_failed`(예에 `error` — 보관소 주소·키 없는 한 줄). 알림 `duplicate_path`, `no_db_hash`. `files` = `uploaded`(또는 `would_upload`) + `already` + `deferred` + `unchecked` + `bad_path`·`duplicate_path`를 뺀 문제 수.
+- `verify`: `rows`, `files`, `remote_objects`(보관소 개체 수), `present`, `etag_checked`(이 PC의 파일 MD5와 ETag를 비교한 수), `size_only`(파일이 없어 크기만 본 수), `--sample`이면 `sample{requested, checked, matched, edge_cases{plus, percent, ampersand, hash, space, decomposed_hangul, largest: 행 id|null}}`. 문제 `bad_path`, `missing_remote`, `size_mismatch`(`db_size`, `remote_size`), `etag_mismatch`(`etag`, `local_md5`, `multipart`), `read_failed`, `sample_mismatch`(받은 파일의 SHA-256이 DB와 다름), `sample_failed`(받지 못함, `error`). 알림 `duplicate_path`, `remote_only`(어느 행도 가리키지 않는 보관소 개체, 예는 `{"name"}` — 앞머리를 뺀 이름), `no_db_hash`.
+- stdout이 파일 이름의 글자를 못 보여 주는 코드 페이지면 같은 JSON을 `\uXXXX`로 이스케이프해 낸다.
+- stderr: 진행 줄 `pdfs <하위 명령>: …`(5초에 한 번, 파일 이름 없음). Ctrl+C면 `중단했습니다. 그때까지의 결과를 냅니다.`, 잇단 실패로 멈추면 `올리기가 20번 잇달아 실패해 멈췄습니다. 마지막 오류: <이유>`.
+- 준비 문제(4, stdout 비움, 아무것도 읽거나 올리지 않음): `PDF 명령(pdfs <하위 명령>)을 시작하지 않았습니다. 이유: <이유>`. 이유는 이 순서로 `DB 접속 설정(SUPABASE_URL, SUPABASE_SERVICE_KEY)이 없습니다` → (`push`·`verify`만) `PDF 보관소 설정 오류: <이유>`(`tag run`과 같은 이유 문장, 꺼져 있으면 `원격 보관소가 꺼져 있습니다(STORAGE_REMOTE=s3가 아닙니다)`). boto3가 없으면 DB 행을 읽은 뒤 보관소 목록을 읽으려 할 때 같은 줄(`PDF 보관소 설정 오류: boto3가 설치되어 있지 않습니다(pip install -r requirements.txt)`)로 4.
+- 실행 중 오류(1, stdout 비움): `PDF 명령(pdfs <하위 명령>)을 마치지 못했습니다: <예외 이름>: <내용>` — 보관소 목록을 못 읽음(열쇠가 틀림 `InvalidAccessKeyId`·`AccessDenied` 포함), DB를 못 읽음 등. 보관소 문장에는 주소·키가 들어가지 않는다.
 
 ### 준비 문제(4)의 stderr 문구
 

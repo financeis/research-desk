@@ -182,6 +182,20 @@ class Storage:
             offset += PAGE_SIZE
         return ids
 
+    def report_files_page(self, after_id: int | None, limit: int = 1000) -> list[dict]:
+        """One page of every row's file columns (``id, file_path, file_size_bytes,
+        file_hash_sha256``) in ``id`` order, after ``after_id`` (from the first row when None).
+
+        Keyset paging for the ``pdfs`` commands (``archive.py``): a new query per page keyed on
+        the last ``id`` seen, so rows collected meanwhile do not shift the pages. PostgREST may
+        answer fewer rows than ``limit`` (its max-rows cap); the caller asks again until a page
+        comes back empty.
+        """
+        query = self._sb.table('reports').select('id,file_path,file_size_bytes,file_hash_sha256')
+        if after_id is not None:
+            query = query.gt('id', after_id)
+        return query.order('id').limit(limit).execute().data or []
+
     def insert_report_metadata(self, meta: dict) -> None:
         """Upsert a row into reports keyed on (chat_username, message_id).
 

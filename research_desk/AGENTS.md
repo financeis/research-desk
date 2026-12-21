@@ -2,14 +2,14 @@
 
 ## 맡는 일
 
-- 명령어 입구 `__main__.py`·`cli.py`. 모든 실행은 `python -m research_desk <명령>` 하나이고, 명령 목록은 `cli.py`의 `build_parser` 한 곳뿐이다. 여기서 각 칸의 등록 함수(`collector.cli.register`, `tagger.cli.register`, `web.server.register`), `register_stocks`, 명령이 있는 기능 창구의 `register_jobs`(`features.prices`, `features.peers`, `features.flows`)를 이 순서로 부른다.
+- 명령어 입구 `__main__.py`·`cli.py`. 모든 실행은 `python -m research_desk <명령>` 하나이고, 명령 목록은 `cli.py`의 `build_parser` 한 곳뿐이다. 여기서 각 칸의 등록 함수(`collector.cli.register`, `tagger.cli.register`, `web.server.register`), `register_stocks`, 명령이 있는 기능 창구의 `register_jobs`(`features.prices`, `features.peers`, `features.flows`), 수집기의 `collector.cli.register_pdfs`(`pdfs`)를 이 순서로 부른다.
 - 종료 코드 약속과 `stocks set-version --as-of YYYY-MM-DD` 명령. 이 명령은 `.env`를 다시 읽고 `KRX_CSV_PATH`를 받아 `domain.stocks.write_version`을 부르는 연결만 한다. 입구에 있는 이유는 `domain`이 설정을 읽지 않고(경로를 인자로 받는다) 명령도 두지 않기 때문이다.
 - 공용 테스트 준비 `conftest.py`: 모든 테스트에서 `.env` 읽기를 끄고, 필요한 테스트만 `env_file` fixture로 켠다.
 - 구조 규칙 검사 `tests/architecture_rules.py`(규칙 표와 판정 방법), `tests/test_architecture.py`(실제 검사와 검사기 자체 테스트), 입구 테스트 `tests/test_cli.py`.
 
 ## 맡지 않는 일
 
-- 명령의 실제 동작. `collect`는 `research_desk.collector`, `tag`는 `research_desk.tagger`, `web`은 `research_desk.web`, `prices`는 `research_desk.features.prices`, `peers`는 `research_desk.features.peers`, `flows`는 `research_desk.features.flows`가 맡는다. `cli.py`에는 창구 import 한 줄과 등록 한 줄만 더한다.
+- 명령의 실제 동작. `collect`는 `research_desk.collector`, `tag`는 `research_desk.tagger`, `web`은 `research_desk.web`, `prices`는 `research_desk.features.prices`, `peers`는 `research_desk.features.peers`, `flows`는 `research_desk.features.flows`, `pdfs`는 `research_desk.collector`(`archive.py`)가 맡는다. `cli.py`에는 창구 import 한 줄과 등록 한 줄만 더한다.
 - 웹 기능 등록 목록은 `web/app.py`의 `FEATURES`다. 설정 읽는 방식은 `core.settings`, 종목표 지문과 버전 정보 파일 규칙은 `domain.stocks`가 정한다. 입구는 부르기만 한다.
 - DB 표(`reports`, `failed_attempts`, `report_summaries`, 주가·유사 기업 표). 입구는 어느 표의 주인도 아니어서, `cli.py`에 `.table('…')`나 `FROM`/`UPDATE`/`INTO`/`JOIN <표>` 문자열을 두면 `R11 표 주인`으로 잡힌다.
 - 외부 도구. 입구도 예외가 아니다. `supabase`·`asyncpg`·`openai`·`anthropic`·`dotenv`·`fitz`·`pymupdf`·`pymongo`·`bson`·`httpx`·`boto3`·`botocore`는 `core`, `telethon`은 `collector`, `langgraph`는 `tagger` 안에서만 import한다.
@@ -21,7 +21,7 @@
 종료 코드. `main(argv)`은 명령 함수 `func(args)`의 반환값을 그대로 돌려주고, `__main__`이 `sys.exit(main())`으로 프로세스 종료 코드로 만든다.
 - `0`: 정상. `--help`는 모든 명령과 하위 명령에서 0이다.
 - `2`: 사용법 오류(명령 없음, 모르는 명령·옵션, 필수 인자 없음, `--view bad`나 숫자 자리의 글자처럼 argparse가 거르는 값). argparse가 stderr에 `usage: research_desk …`를 찍고, stdout은 비어 있고, 아무 명령도 돌지 않는다.
-- `4`: 준비 문제. 다시 돌려도 저절로 풀리지 않는 상태다(설정 누락, codex CLI 없음, 종목표를 못 읽거나 버전 정보와 다름, 잘못된 `--as-of` 날짜, MongoDB 접속 불가, 사업보고서 문서 없음, `tag requeue`의 발행처 사전을 못 읽음·그림을 못 받는 분류 모델·프로세스 목록을 못 읽음). 이유를 stderr에 찍고 아무 일도 하지 않은 채 끝난다. `tag`는 행을 하나도 가져가거나 되돌리지 않고, `set-version`은 버전 정보 파일을 건드리지 않고, `prices update`·`flows update`는 KIS·DB를 부르지 않고, `peers build`는 빌드를 시작하지 않는다. `tag`의 모든 하위 명령, `stocks set-version`, `prices update`, `flows update`, `peers build`·`peers inspect`, 앞으로 기능이 붙이는 명령이 쓴다. 기다리면 풀리는 상태(분류 작업 진행 중, 다른 유사도 계산 진행 중, `flows update` 때 주가 갱신·다른 수급 갱신 진행 중, `tag requeue --apply` 때 백필·재처리·수집·웹앱이 돌고 있음)는 4가 아니라 1이다.
+- `4`: 준비 문제. 다시 돌려도 저절로 풀리지 않는 상태다(설정 누락, codex CLI 없음, 종목표를 못 읽거나 버전 정보와 다름, 잘못된 `--as-of` 날짜, MongoDB 접속 불가, 사업보고서 문서 없음, `tag requeue`의 발행처 사전을 못 읽음·그림을 못 받는 분류 모델·프로세스 목록을 못 읽음). 이유를 stderr에 찍고 아무 일도 하지 않은 채 끝난다. `tag`는 행을 하나도 가져가거나 되돌리지 않고, `set-version`은 버전 정보 파일을 건드리지 않고, `prices update`·`flows update`는 KIS·DB를 부르지 않고, `peers build`는 빌드를 시작하지 않는다. `tag`의 모든 하위 명령, `stocks set-version`, `prices update`, `flows update`, `peers build`·`peers inspect`, `pdfs audit`·`push`·`verify`(DB 설정 없음, `push`·`verify`는 보관소 설정이 틀리거나 꺼져 있음), 앞으로 기능이 붙이는 명령이 쓴다. 기다리면 풀리는 상태(분류 작업 진행 중, 다른 유사도 계산 진행 중, `flows update` 때 주가 갱신·다른 수급 갱신 진행 중, `tag requeue --apply` 때 백필·재처리·수집·웹앱이 돌고 있음)는 4가 아니라 1이다.
   - `scripts/run-batches.ps1`은 4를 보면 되돌리기·재시도 없이 곧바로 4로 멈춘다. 준비 문제를 1로 내면 되돌리기와 재시도를 두 번 더 하고서야 멈춘다.
 - `1`: 그 밖의 오류. `tag`·`stocks`는 예상하지 못한 예외를 잡지 않고 흘려보내고, 파이썬이 traceback과 함께 1로 끝낸다. `main()`에 예외를 통째로 잡는 처리를 넣지 않는다. 예외로 `tag requeue`는 운영 데이터를 바꾸는 명령이라 stderr에 이유 한 줄만 내고 stdout은 비운 채 1로 끝난다.
 - `collect`만 다르다. 설정 누락도 1이고 stderr 문구는 `Config error: Missing required env var: <이름>`이다(예전 동작 유지). 4로 바꾸지 않는다.
@@ -34,8 +34,8 @@
 
 명령 공통.
 - 저장소 루트에서 실행한다. `sessions/`와 `.env`의 상대 경로(`STORAGE_BASE_DIR`, `KRX_CSV_PATH`)는 현재 폴더 기준이다. `.env` 파일 자체는 현재 폴더와 상관없이 찾는다.
-- 도움말은 `usage: research_desk`로 시작하고 명령 목록은 `{collect,tag,web,stocks,prices,peers,flows}` 순서다(테스트가 고정한다).
-- 무거운 import는 명령이 실제로 돌 때만 한다. `cli.py`는 import 시점에 모든 칸의 등록 모듈(`collector.cli`, `tagger.cli`, `web.server`)과 명령이 있는 기능의 창구(`features.prices`, `features.peers`, `features.flows`)를 불러오므로, 명령 없이 실행하거나 `--help`만 해도 이 모듈들이 로드된다. 그 맨 위에서 FastAPI·uvicorn·`research_desk.web.app`·분류 그래프(`research_desk.tagger.orchestrator`)·LangGraph·pymongo·유사 기업 웹 쪽(`research_desk.features.peers.router`·`.service`)·수급 웹 쪽(`research_desk.features.flows.router`)을 import하면 모든 명령이 느려지거나 웹 패키지 없이 깨지고, LangGraph 경고가 stderr에 찍힌다. 명령 함수 안에서 import한다(`web.server.serve`, `tagger.cli.run_batch`, `features.prices`·`features.peers`·`features.flows`의 명령 함수가 그렇게 한다).
+- 도움말은 `usage: research_desk`로 시작하고 명령 목록은 `{collect,tag,web,stocks,prices,peers,flows,pdfs}` 순서다(테스트가 고정한다).
+- 무거운 import는 명령이 실제로 돌 때만 한다. `cli.py`는 import 시점에 모든 칸의 등록 모듈(`collector.cli`, `tagger.cli`, `web.server`)과 명령이 있는 기능의 창구(`features.prices`, `features.peers`, `features.flows`)를 불러오므로, 명령 없이 실행하거나 `--help`만 해도 이 모듈들이 로드된다. 그 맨 위에서 FastAPI·uvicorn·`research_desk.web.app`·분류 그래프(`research_desk.tagger.orchestrator`)·LangGraph·pymongo·유사 기업 웹 쪽(`research_desk.features.peers.router`·`.service`)·수급 웹 쪽(`research_desk.features.flows.router`)·`pdfs` 명령 모듈(`research_desk.collector.archive`)을 import하면 모든 명령이 느려지거나 웹 패키지 없이 깨지고, LangGraph 경고가 stderr에 찍힌다. 명령 함수 안에서 import한다(`web.server.serve`, `tagger.cli.run_batch`, `collector.cli.pdfs_command`, `features.prices`·`features.peers`·`features.flows`의 명령 함수가 그렇게 한다).
 - 새 사용자 문구는 한국어로 쓴다. 기존 영어 출력 문구(`<이름> is required`, `Config error: …`)는 바꾸지 않는다.
 
 ## 이 칸의 방식
