@@ -152,3 +152,27 @@ def test_load_config_reads_env_file_and_keeps_existing_values(clean_env, env_fil
     assert cfg.telegram_channel == 'channel-from-process'
     assert cfg.supabase_url == 'https://file.supabase.co'
     assert cfg.max_concurrent_downloads == 6
+
+
+
+# === the remote PDF store settings (core.pdfstore) ===
+
+def test_load_config_accepts_the_remote_store_off_or_complete(required_env, monkeypatch):
+    from research_desk.core.tests.fake_s3 import remote_store
+    assert isinstance(load_config(), Config)          # off (unset)
+    monkeypatch.setenv('STORAGE_REMOTE', '')
+    assert isinstance(load_config(), Config)          # off (empty)
+    bucket = remote_store(monkeypatch)
+    assert isinstance(load_config(), Config)          # on and complete
+    assert bucket.calls == []                         # values only, nothing contacted
+
+
+@pytest.mark.parametrize('name, value', [('STORAGE_REMOTE', 'r2'), ('STORAGE_S3_BUCKET', None),
+                                         ('STORAGE_S3_ENDPOINT', 'http://example.com')])
+def test_load_config_refuses_a_wrong_remote_store_setting(required_env, monkeypatch, name, value):
+    from research_desk.core.pdfstore import StorageConfigError
+    from research_desk.core.tests.fake_s3 import remote_store
+    remote_store(monkeypatch, **{name: value})
+    with pytest.raises(StorageConfigError) as exc:
+        load_config()
+    assert name in str(exc.value)

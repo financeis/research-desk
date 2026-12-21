@@ -1,4 +1,4 @@
-"""Storage layer: Supabase metadata + local PDF filesystem.
+"""Storage layer: Supabase metadata + local PDF filesystem (+ the remote PDF store copy).
 
 This module also exports two pure helpers:
 - sanitize_filename: make a Telegram-supplied name safe for the filesystem.
@@ -6,7 +6,8 @@ This module also exports two pure helpers:
 
 The Supabase client is created through ``research_desk.core.db``
 (``build_storage``); the collector owns the ``reports`` rows it creates and the
-``failed_attempts`` table.
+``failed_attempts`` table. The remote copy of a saved PDF goes through
+``research_desk.core.pdfstore`` (``upload_pdf``; nothing when the store is off).
 """
 from __future__ import annotations
 
@@ -16,6 +17,8 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from research_desk.core import pdfstore
 
 # Windows-forbidden filename chars + ASCII control chars (\x00–\x1f)
 _FORBIDDEN_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -90,6 +93,17 @@ class Storage:
         partial.write_bytes(content)
         os.replace(partial, target)
         return target
+
+    def upload_pdf(self, relative: str, path: Path) -> None:
+        """Copy the saved PDF at ``path`` to the remote PDF store as ``relative`` (its
+        ``file_path``): one PUT with Content-MD5 when ``STORAGE_REMOTE=s3``, nothing otherwise.
+
+        Blocking: the collector calls it in a worker thread. Raises
+        ``pdfstore.StorageUnavailable`` when the store refuses or cannot be reached (its text has
+        no key or endpoint), so the message is recorded in ``failed_attempts`` before any
+        ``reports`` row exists.
+        """
+        pdfstore.upload_pdf(relative, path)
 
     # === Supabase ===
 

@@ -232,7 +232,7 @@ python -m research_desk peers inspect
 | `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` | collect·prices update·flows update·peers build·peers inspect(필수, 없으면 `prices`·`flows`·`peers`는 4), 웹의 DB 기능 | — | 없으면 웹의 리포트·커버리지·검토·비교·유사 기업·수급·상태 줄이 사용 불가 |
 | `SUPABASE_DB_URL` | 모든 `tag` 명령 | 필수 | Postgres 직접 연결 주소. 없으면 `SUPABASE_DB_URL is required`, 4 |
 | `STORAGE_BASE_DIR` | collect, tag, web | `./reports` | PDF 저장 폴더. 세 단계가 같은 값을 써야 한다. 원격 PDF 보관소를 켜면 보관소의 캐시(받아 온 파일을 두는 곳)가 된다 |
-| `STORAGE_REMOTE` | tag run/escalate, tag requeue --unreadable, 웹의 PDF·분석 | 비어 있음(꺼짐) | `s3`이면 원격 PDF 보관소를 쓴다(대소문자 무관). 비어 있으면 저장 폴더만 본다(예전과 같음). 그 밖의 값이면 `tag`는 `PDF 보관소 설정 오류: …`로 4, 웹의 PDF·분석은 503 `… 기능을 지금 쓸 수 없습니다: PDF 보관소 설정(STORAGE_REMOTE, STORAGE_S3_*)이 올바르지 않습니다` |
+| `STORAGE_REMOTE` | collect(새 PDF를 올림), tag run/escalate, tag requeue --unreadable, 웹의 PDF·분석 | 비어 있음(꺼짐) | `s3`이면 원격 PDF 보관소를 쓴다(대소문자 무관). 비어 있으면 저장 폴더만 본다(예전과 같음). 그 밖의 값이면 `collect`는 `Config error: PDF 보관소 설정 오류: …`로 1, `tag`는 `PDF 보관소 설정 오류: …`로 4, 웹의 PDF·분석은 503 `… 기능을 지금 쓸 수 없습니다: PDF 보관소 설정(STORAGE_REMOTE, STORAGE_S3_*)이 올바르지 않습니다` |
 | `STORAGE_S3_ENDPOINT` | `STORAGE_REMOTE=s3`일 때 | 켜면 필수 | 보관소 주소. R2는 `https://<계정 ID>.r2.cloudflarestorage.com`. `https://`만 받는다(시험용 `http://127.0.0.1`·`http://localhost`만 예외). 경로·질의를 붙이지 않는다 |
 | `STORAGE_S3_BUCKET` | `STORAGE_REMOTE=s3`일 때 | 켜면 필수 | 버킷 이름(소문자·숫자·`.`·`-`, 3~63자) |
 | `STORAGE_S3_ACCESS_KEY_ID`, `STORAGE_S3_SECRET_ACCESS_KEY` | `STORAGE_REMOTE=s3`일 때 | 켜면 필수 | 보관소 API 토큰의 접근 키 ID·비밀 키. 오류 문장·로그에 나오지 않는다(docs/security.md) |

@@ -6,7 +6,8 @@ code it returns.
 
 Exit codes (collector design §5.5):
   0 = complete success (no failures, possibly nothing to do)
-  1 = total failure (config / auth / network / unhandled)
+  1 = total failure (config — missing values or a wrong remote PDF store setting — /
+      auth / network / unhandled)
   2 = partial failure (some messages went to failed_attempts this run)
 """
 from __future__ import annotations
@@ -21,6 +22,7 @@ from research_desk.collector.run import RunResult, run as run_collection
 from research_desk.collector.settings import Config, load_config
 from research_desk.collector.storage import build_storage
 from research_desk.collector.telegram import TelegramClient, _get_original_filename, has_pdf
+from research_desk.core.pdfstore import StorageConfigError
 from research_desk.core.settings import MissingSetting
 
 log = logging.getLogger(__name__)
@@ -154,6 +156,9 @@ def collect(args: argparse.Namespace) -> int:
         config = load_config()
     except MissingSetting as e:
         print(f"Config error: Missing required env var: {e.name}", file=sys.stderr)
+        return 1
+    except StorageConfigError as e:   # "PDF 보관소 설정 오류: …" (names, never values)
+        print(f"Config error: {e}", file=sys.stderr)
         return 1
 
     setup_logging(args.verbose, level_str=config.log_level)

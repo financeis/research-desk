@@ -441,3 +441,36 @@ def test_collect_unhandled_error_returns_1(required_env, wired, fake_storage, ca
     assert (record.levelno, record.getMessage()) == (logging.ERROR, 'Fatal error')
     assert 'auth failed' in str(record.exc_info[1])
     assert fake_storage.inserted == []
+
+
+
+@pytest.mark.parametrize('name, value', [('STORAGE_REMOTE', 'yes'),
+                                         ('STORAGE_S3_SECRET_ACCESS_KEY', None)])
+def test_collect_wrong_pdf_store_setting_prints_config_error_and_exits_1(
+    required_env, wired, capsys, monkeypatch, name, value
+):
+    from research_desk.core.tests.fake_s3 import REMOTE_SECRETS, remote_store
+    remote_store(monkeypatch, **{name: value})
+
+    assert invoke() == 1
+
+    captured = capsys.readouterr()
+    assert captured.err.startswith('Config error: PDF 보관소 설정 오류: ')
+    assert captured.err.count('\n') == 1 and name in captured.err
+    assert not [secret for secret in REMOTE_SECRETS if secret in captured.err]
+    assert captured.out == ''
+    assert 'telegram' not in wired          # never connected
+    assert wired['logging'] == []
+
+
+def test_collect_with_the_remote_store_on_uploads_before_each_row(
+    required_env, clean_env, wired, fake_client, fake_storage, monkeypatch
+):
+    from research_desk.core.tests.fake_s3 import remote_store
+    remote_store(monkeypatch)
+    fake_client.new_messages = [make_msg(101, file_name='q1.pdf')]
+
+    assert invoke() == 0
+
+    assert [(u[0], u[2]) for u in fake_storage.uploaded] == [('101_q1.pdf', 0)]
+    assert [r['file_path'] for r in fake_storage.inserted] == ['101_q1.pdf']

@@ -155,7 +155,11 @@ async def run(
 async def _process_one_message(client: Any, storage: Any, channel: str, msg: Any) -> None:
     """Download a message's PDF and write metadata to storage. Idempotent enough that
     a re-run after partial failure converges (download to .partial → atomic rename →
-    UNIQUE-constrained INSERT)."""
+    hash → copy to the remote PDF store → UNIQUE-constrained INSERT).
+
+    The remote copy comes before the row (and runs in a worker thread): when it fails the
+    exception goes up like any other failure and the message lands in failed_attempts, so a
+    ``reports`` row always has its PDF in the store (when the store is on)."""
     original = _get_original_filename(msg) or 'unnamed.pdf'
     filename = f"{msg.id}_{sanitize_filename(original)}"
 
@@ -164,6 +168,8 @@ async def _process_one_message(client: Any, storage: Any, channel: str, msg: Any
 
     file_hash = compute_sha256(target_path)
     file_size = target_path.stat().st_size
+
+    await asyncio.to_thread(storage.upload_pdf, filename, target_path)
 
     storage.insert_report_metadata({
         'message_id': msg.id,

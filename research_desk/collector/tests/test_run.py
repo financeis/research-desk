@@ -460,3 +460,84 @@ async def test_pdf_without_file_name_is_saved_as_unnamed(fake_client, fake_stora
     row = fake_storage.inserted[0]
     assert row['file_name'] == 'unnamed.pdf'
     assert row['file_path'] == '101_unnamed.pdf'
+
+
+
+# === the remote PDF store copy (spec 3.1 / 6.3): saved → hashed → uploaded → row ===
+
+@pytest.mark.asyncio
+async def test_the_pdf_is_uploaded_after_saving_and_before_the_row(fake_client, fake_storage, cfg):
+    import threading
+    content = b'%PDF-1.7 report body'
+    fake_client.new_messages = [make_msg(101, file_name='q1.pdf')]
+    fake_client.download_results[101] = content
+
+    await run(fake_client, fake_storage, cfg)
+
+    ((relative, path, rows_before, thread),) = fake_storage.uploaded
+    assert relative == '101_q1.pdf' == fake_storage.inserted[0]['file_path']
+    assert path == fake_storage.base_dir / '101_q1.pdf' and path.read_bytes() == content
+    assert rows_before == 0                     # no reports row yet when the copy is made
+    assert thread != threading.get_ident()      # a worker thread, not the event loop
+
+
+@pytest.mark.asyncio
+async def test_a_failed_upload_writes_no_row_and_records_the_failure(fake_client, fake_storage, cfg):
+    from research_desk.core.pdfstore import StorageUnavailable
+    fake_client.new_messages = [make_msg(101), make_msg(102)]
+    fake_storage.upload_errors[102] = StorageUnavailable(
+        'PDF 보관소 요청이 실패했습니다: put_object (ClientError SlowDown HTTP 503)')
+
+    result = await run(fake_client, fake_storage, cfg)
+
+    assert (result.processed, result.failed) == (1, 1)
+    assert [r['message_id'] for r in fake_storage.inserted] == [101]
+    ((chat, mid, err),) = fake_storage.failed_upserts
+    assert (chat, mid) == ('example_channel', 102)
+    assert err == 'PDF 보관소 요청이 실패했습니다: put_object (ClientError SlowDown HTTP 503)'
+
+
+@pytest.mark.asyncio
+async def test_a_failed_message_is_uploaded_again_when_retried(fake_client, fake_storage, cfg):
+    fake_storage._failed_ids = [100]
+    fake_storage._max_seen = 100
+    fake_client.failed_lookups[100] = make_msg(100, file_name='old.pdf')
+
+    result = await run(fake_client, fake_storage, cfg)
+
+    assert result.retried_success == 1
+    assert [u[0] for u in fake_storage.uploaded] == ['100_old.pdf']
+    assert fake_storage.failed_removes == [('example_channel', 100)]
+
+
+@pytest.mark.asyncio
+async def test_with_the_real_storage_copy_a_store_error_reaches_failed_attempts_masked(
+        fake_client, fake_storage, cfg, tmp_path, monkeypatch):
+    """The real Storage.upload_pdf on an in-memory bucket: a refused PUT is the message's failure,
+    and the text kept in failed_attempts names neither the key nor the endpoint."""
+    from research_desk.collector.storage import Storage
+    from research_desk.core.tests.fake_s3 import REMOTE_SECRETS, client_error, remote_store
+    monkeypatch.setenv('STORAGE_BASE_DIR', str(fake_storage.base_dir))
+    bucket = remote_store(monkeypatch)
+    real = Storage(supabase_client=None, base_dir=fake_storage.base_dir)
+    monkeypatch.setattr(fake_storage, 'upload_pdf', real.upload_pdf)
+    fake_client.new_messages = [make_msg(101, file_name='ok.pdf'), make_msg(102, file_name='no.pdf')]
+    fake_client.download_results[101] = b'%PDF-1.7 ok'
+    fake_client.download_results[102] = b'%PDF-1.7 refused'
+    put = bucket.put_object
+
+    def refuse_102(**kwargs):
+        if kwargs['Key'].endswith('102_no.pdf'):
+            raise client_error('AccessDenied', 403, 'PutObject')
+        return put(**kwargs)
+
+    monkeypatch.setattr(bucket, 'put_object', refuse_102)
+
+    result = await run(fake_client, fake_storage, cfg)
+
+    assert (result.processed, result.failed) == (1, 1)
+    assert bucket.objects == {'pdf/101_ok.pdf': b'%PDF-1.7 ok'}
+    assert [r['file_path'] for r in fake_storage.inserted] == ['101_ok.pdf']
+    ((_, mid, err),) = fake_storage.failed_upserts
+    assert mid == 102 and err.startswith('PDF 보관소 요청이 실패했습니다: put_object')
+    assert not [secret for secret in REMOTE_SECRETS if secret in err]

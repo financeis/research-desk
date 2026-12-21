@@ -96,6 +96,9 @@ class FakeStorage:
         self.failed_upserts: list[tuple[str, int, str]] = []
         self.failed_removes: list[tuple[str, int]] = []
         self.saved_files: list[tuple[str, bytes]] = []
+        # upload_pdf: (relative, path, rows inserted so far, thread id); upload_errors[msg_id]
+        self.uploaded: list[tuple[str, Path, int, int]] = []
+        self.upload_errors: dict[int, Exception] = {}
 
     def get_max_seen_message_id(self, chat_username: str) -> int:
         return self._max_seen
@@ -117,6 +120,14 @@ class FakeStorage:
 
     def remove_failed_attempt(self, chat_username: str, message_id: int) -> None:
         self.failed_removes.append((chat_username, message_id))
+
+    def upload_pdf(self, relative: str, path: Path) -> None:
+        """The remote copy: stores nothing (the remote store is off in collector tests)."""
+        import threading
+        self.uploaded.append((relative, path, len(self.inserted), threading.get_ident()))
+        error = self.upload_errors.get(int(relative.split('_', 1)[0]))
+        if error is not None:
+            raise error
 
     def save_pdf_atomically(self, content: bytes, filename: str) -> Path:
         self.saved_files.append((filename, content))

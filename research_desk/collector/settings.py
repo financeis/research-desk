@@ -7,6 +7,11 @@ import time.
 - Required: TELEGRAM_API_ID, TELEGRAM_API_HASH, TELEGRAM_CHANNEL, SUPABASE_URL,
   SUPABASE_SERVICE_KEY. Unset or empty → ``core.settings.MissingSetting``; the
   command prints ``Config error: Missing required env var: <NAME>`` and exits 1.
+- Remote PDF store (STORAGE_REMOTE, STORAGE_S3_*): checked by
+  ``core.pdfstore.remote_settings`` after the required values. Unset
+  STORAGE_REMOTE is fine (local folder only); a wrong value raises
+  ``pdfstore.StorageConfigError`` and the command prints
+  ``Config error: PDF 보관소 설정 오류: …`` and exits 1.
 - Optional: TELEGRAM_CHANNEL_ID (numeric id for Telegram fetches; DB rows keep
   the TELEGRAM_CHANNEL label), TELEGRAM_SESSION_NAME (samstudy → session file
   ``sessions/<name>``, relative to the current folder), STORAGE_BASE_DIR
@@ -18,6 +23,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from research_desk.core import pdfstore
 from research_desk.core import settings as core_settings
 
 SESSIONS_DIR = Path('sessions')
@@ -57,13 +63,14 @@ def load_config() -> Config:
     """Load env vars from .env (if present) and process environment.
 
     Raises core.settings.MissingSetting (``.name`` = the variable) if any
-    required key is missing or empty, ValueError if a number is malformed.
+    required key is missing or empty, ValueError if a number is malformed,
+    core.pdfstore.StorageConfigError if a remote PDF store setting is wrong.
     """
     core_settings.load_env()
 
     session_name = core_settings.optional('TELEGRAM_SESSION_NAME', DEFAULT_SESSION_NAME)
 
-    return Config(
+    config = Config(
         telegram_api_id=int(core_settings.required('TELEGRAM_API_ID')),
         telegram_api_hash=core_settings.required('TELEGRAM_API_HASH'),
         telegram_channel=core_settings.required('TELEGRAM_CHANNEL'),
@@ -77,6 +84,8 @@ def load_config() -> Config:
         log_level=core_settings.optional('LOG_LEVEL', DEFAULT_LOG_LEVEL),
         telegram_channel_id=_optional_int('TELEGRAM_CHANNEL_ID'),
     )
+    pdfstore.remote_settings()   # the values only; nothing is contacted
+    return config
 
 
 def _optional_int(name: str) -> int | None:

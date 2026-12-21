@@ -173,7 +173,7 @@
 
 | 명령 | 인자 | 출력 | 종료 코드 |
 |---|---|---|---|
-| `collect` | `--cutoff-days N` 또는 `--backfill-days N`(같이 못 씀), `--dry-run`, `-v/--verbose` | 로그. 설정 누락 시 stderr `Config error: Missing required env var: <이름>` | 0 성공 / 1 전체 실패 / 2 일부 실패 |
+| `collect` | `--cutoff-days N` 또는 `--backfill-days N`(같이 못 씀), `--dry-run`, `-v/--verbose` | 로그. 설정 누락 시 stderr `Config error: Missing required env var: <이름>`, 원격 PDF 보관소 설정이 틀리면 `Config error: PDF 보관소 설정 오류: <이유>`(둘 다 1). 보관소가 켜져 있으면 새 PDF마다 행을 쓰기 전에 보관소에 올리고, 올리기가 실패한 메시지는 실패 기록이 된다 | 0 성공 / 1 전체 실패 / 2 일부 실패 |
 | `tag run` | `--batch-size N`, `--model M`, `--dry-run`, `--row-ids 1,2,3`, `--max-concurrent-llm N`, `--worker-id W` | stdout에 배치 JSON 보고(아래 "분류 배치 보고", `worker_id` 포함). 원격 PDF 보관소에 닿지 못한 행은 `unhandled_errors`로 세고 `pending`으로 되돌린다(종료 코드는 0) | 0 / 4 준비 문제 / 1 |
 | `tag inspect` | 없음 | `{"pending", "processing", "auto", "review_needed", "verified", "oos_total", "last_24h"}` | 0 / 4 / 1 |
 | `tag escalate` | `--since ISO시각`(필수), `--model M`, `--max-concurrent-llm N` | 대상 없음 `{"escalated": 0, "since": "<받은 값>"}`, 있으면 run과 같은 보고(`worker_id` 키 없음) | 0 / 4 / 1 |
