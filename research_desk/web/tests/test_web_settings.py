@@ -151,6 +151,8 @@ def test_every_reason_is_named():
 def test_wildcard_binds_show_the_loopback_address(kim_entry):
     assert build(host='0.0.0.0', auth_users=kim_entry).address == 'http://127.0.0.1:8520'
     assert build(host='::', auth_users=kim_entry).address == 'http://[::1]:8520'
+    for every in ('0:0:0:0:0:0:0:0', '::0', '0::', '0000::'):   # any spelling of the IPv6 one
+        assert build(host=every, auth_users=kim_entry).address == 'http://[::1]:8520', every
     assert build(host='192.168.0.10', auth_users=kim_entry, port=9000).address == 'http://192.168.0.10:9000'
 
 
@@ -212,7 +214,7 @@ def test_a_star_in_the_origins_is_refused(raw, kim_entry):
 @pytest.mark.parametrize('raw,position', [
     ('https://desk.example.com', 1), ('desk.example.com:443', 1), ('desk.example.com/app', 1),
     ('a.example.com,desk example.com', 2), ('::1', 1), ('[::1', 1), ('[desk]', 1), ('desk.example.com.', 1),
-    ('-desk.example.com', 1), ('데스크.example.com', 1),
+    ('-desk.example.com', 1), ('데스크.example.com', 1), ('[::1%eth0]', 1), ('a.example.com,[fe80::1%25eth0]', 2),
 ])
 def test_hosts_of_the_wrong_shape_are_refused(raw, position, kim_entry):
     with pytest.raises(WebSettingsError) as excinfo:
@@ -221,7 +223,10 @@ def test_hosts_of_the_wrong_shape_are_refused(raw, position, kim_entry):
 
 
 @pytest.mark.parametrize('raw', ['desk.example.com', 'https://desk.example.com/app', 'null',
-                                 'ftp://desk.example.com', 'https://kim@desk.example.com'])
+                                 'ftp://desk.example.com', 'https://kim@desk.example.com',
+                                 'https://desk.example.com:0', 'https://desk example.com', 'https://desk.example.com:',
+                                 'https://desk.example.com?', 'https://desk.example.com#', 'https://desk.example.com.',
+                                 'https://[::1%25lo0]:443'])
 def test_origins_of_the_wrong_shape_are_refused(raw, kim_entry):
     with pytest.raises(WebSettingsError) as excinfo:
         build(allowed_origins=raw, auth_users=kim_entry)
@@ -238,7 +243,7 @@ def test_an_empty_item_is_refused(name, raw, kim_entry):
 
 
 @pytest.mark.parametrize('host', ['http://0.0.0.0', '0.0.0.0:8520', '[::1]', '127.0.0.1 ', 'desk/example',
-                                  '::g', ''])
+                                  '::g', '', '::1%eth0', 'fe80::1%25eth0', '::%1'])
 def test_a_bind_of_the_wrong_shape_is_refused(host, kim_entry):
     with pytest.raises(WebSettingsError) as excinfo:
         build(host=host, auth_users=kim_entry)

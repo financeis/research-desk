@@ -19,10 +19,14 @@ Standard library only, and no FastAPI: the ``web`` command reads this before it 
   --hash-password`` refuses such a password too, so every entry can log in.
 - ``origin_key(text)``: an origin ``scheme://host[:port]`` as ``(scheme, host, port)`` — scheme and
   host in lower case, the default port (http 80, https 443) filled in, an IPv6 host without its
-  brackets — or None when it is not one (another scheme, a path, a query, a user, ``null``). Both
-  the added origins of ``WEB_ALLOWED_ORIGINS`` and a request's ``Origin`` go through it, so they
-  compare scheme and all: ``https://desk.example.com`` is not ``http://desk.example.com``, and is
-  ``https://desk.example.com:443``.
+  brackets — or None when it is not one (another scheme, a path, a query, a user, ``null``, a
+  port outside 1–65535, a ``:`` with no port, a ``?`` or ``#`` anywhere, anything but printable
+  ASCII, a host ``valid_host`` refuses). Both the added origins of ``WEB_ALLOWED_ORIGINS`` and a
+  request's ``Origin`` go through it, so they compare scheme and all: ``https://desk.example.com``
+  is not ``http://desk.example.com``, and is ``https://desk.example.com:443``.
+- ``valid_host(host)``: the one host rule (lower case) of ``WEB_ALLOWED_HOSTS`` and of an origin's
+  host — a name or IPv4 address (letters, digits, ``_ . -``, not starting or ending with ``.`` or
+  ``-``: no space, no trailing dot) or an IPv6 address in brackets without a zone (``%eth0``).
 """
 from __future__ import annotations
 
@@ -30,6 +34,7 @@ import base64
 import binascii
 import hashlib
 import hmac
+import ipaddress
 import re
 import secrets
 from dataclasses import dataclass
@@ -153,21 +158,45 @@ def basic_credentials(header: str) -> Optional[tuple[str, str]]:
 
 DEFAULT_PORTS = {'http': 80, 'https': 443}
 Origin = tuple[str, str, int]
+HOST_NAME = re.compile(r'[a-z0-9_]([a-z0-9_.-]*[a-z0-9_])?')
+ORIGIN_TEXT = re.compile(r'[!-~]+')   # printable ASCII, no space
+
+
+def valid_host(host: str) -> bool:
+    """A host as a ``Host`` header or an origin has it, in lower case: a name or IPv4 address, or
+    an IPv6 address in brackets — no zone (``[fe80::1%eth0]``): a zone names this PC's own network
+    card and means nothing to another machine."""
+    if host.startswith('[') and host.endswith(']'):
+        inner = host[1:-1]
+        if '%' in inner:
+            return False
+        try:
+            ipaddress.IPv6Address(inner)
+        except ValueError:
+            return False
+        return True
+    return bool(HOST_NAME.fullmatch(host))
 
 
 def origin_key(text: str) -> Optional[Origin]:
     """``(scheme, host, port)`` of an origin ``http(s)://host[:port]`` (a ``/`` alone after it is
-    allowed), or None when ``text`` is anything else."""
+    allowed), or None when ``text`` is anything else. Never raises."""
+    text = text.strip()
+    if not ORIGIN_TEXT.fullmatch(text) or '?' in text or '#' in text:
+        return None
     try:
-        parts = urlsplit(text.strip())
+        parts = urlsplit(text)
         port = parts.port
     except ValueError:
         return None
     scheme = parts.scheme.lower()
-    if scheme not in DEFAULT_PORTS or not parts.hostname:
+    if scheme not in DEFAULT_PORTS or not parts.hostname or parts.netloc.endswith(':'):
         return None
-    if parts.username is not None or parts.path not in ('', '/') or parts.query or parts.fragment:
+    if parts.username is not None or parts.path not in ('', '/'):
         return None
-    if '*' in parts.hostname:
+    if port is not None and not 1 <= port <= 65535:
         return None
-    return scheme, parts.hostname, DEFAULT_PORTS[scheme] if port is None else port
+    host = parts.hostname
+    if not valid_host(f'[{host}]' if ':' in host else host):
+        return None
+    return scheme, host, DEFAULT_PORTS[scheme] if port is None else port

@@ -206,3 +206,38 @@ def test_origin_keys(text, key):
 ])
 def test_anything_else_is_not_an_origin(text):
     assert access.origin_key(text) is None
+
+
+@pytest.mark.parametrize('text,key', [
+    ('http://desk.example.com:1', ('http', 'desk.example.com', 1)),
+    ('https://desk.example.com:65535', ('https', 'desk.example.com', 65535)),
+    ('https://desk_1.example.com', ('https', 'desk_1.example.com', 443)),
+    ('http://10.0.0.5:8080', ('http', '10.0.0.5', 8080)),
+    ('https://[fe80::1]:8443', ('https', 'fe80::1', 8443)),
+])
+def test_the_edges_of_an_origin_still_read(text, key):
+    assert access.origin_key(text) == key
+
+
+@pytest.mark.parametrize('text', [
+    'https://desk.example.com:0', 'http://127.0.0.1:0', 'https://desk example.com', 'https://desk.example.com:',
+    'http://[::1]:', 'https://desk.example.com?', 'https://desk.example.com/?', 'https://desk.example.com#',
+    'https://desk.example.com/#', 'https://desk.example.com.', 'https://[::1%25lo0]:443', 'https://[::1%lo0]',
+    'https://[fe80::1%25eth0]', 'https://dësk.example.com', 'https://desk\t.example.com',
+    'https://-desk.example.com', 'https://desk%2eexample.com', 'https://[desk]',
+], ids=['port 0', 'port 0 ip', 'space', 'trailing colon', 'trailing colon ipv6', 'query mark', 'slash query mark',
+        'hash', 'slash hash', 'trailing dot', 'zone encoded', 'zone', 'zone link-local', 'not ascii', 'tab inside', 'leading dash', 'percent', 'bracketed name'])
+def test_a_malformed_origin_is_not_an_origin(text):
+    """Port 1–65535, nothing after the port, the host as the allowed-host rule has it (no
+    space, no trailing dot, no IPv6 zone)."""
+    assert access.origin_key(text) is None
+
+
+@pytest.mark.parametrize('host,valid', [
+    ('desk.example.com', True), ('10.0.0.5', True), ('[::1]', True), ('[fe80::1]', True), ('desk_1', True),
+    ('[::1%eth0]', False), ('[::1%25eth0]', False), ('desk.example.com.', False), ('desk example.com', False),
+    ('Desk.example.com', False), ('::1', False), ('[desk]', False), ('', False), ('*.example.com', False),
+])
+def test_valid_host(host, valid):
+    """The one host rule of ``WEB_ALLOWED_HOSTS`` and of an origin's host (lower case)."""
+    assert access.valid_host(host) is valid

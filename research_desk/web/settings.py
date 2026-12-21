@@ -17,8 +17,10 @@ prints one Korean line and returns 4). A tunnel or proxy in front of a loopback 
 through an added host, so it counts as outside too.
 
 Every item is checked when the server starts: each ``WEB_AUTH_USERS`` entry (``access.parse_users``),
-each host (a name or an IP, an IPv6 one in brackets; ``*`` refused — it would let any host in),
-each origin (``access.origin_key``; ``*`` refused); an empty item between commas is refused. The
+each host (``access.valid_host``: a name or an IP, an IPv6 one in brackets without a zone; ``*``
+refused — it would let any host in), each origin (``access.origin_key``: port 1–65535, nothing
+after it, its host by the same rule; ``*`` refused); an empty item between commas is refused. A
+``WEB_HOST`` IPv6 address with a zone (``fe80::1%eth0``) is refused too. The
 first problem is the reason, naming the variable and the item's position, never a hash.
 ``WEB_PORT`` that is not a whole number from 1 to 65535 is a ValueError (a Python error, exit 1),
 like every other number setting.
@@ -53,7 +55,6 @@ LOOPBACK_ORIGIN_HOSTS = ('127.0.0.1', 'localhost', '::1')
 WILDCARD_BINDS = {'0.0.0.0': '127.0.0.1', '::': '::1'}
 
 BIND_NAME = re.compile(r'[A-Za-z0-9_.-]+')
-HOST_NAME = re.compile(r'[a-z0-9_]([a-z0-9_.-]*[a-z0-9_])?')
 DIGITS = re.compile(r'[0-9]+')
 
 CLOSED = ('로그인 사용자(WEB_AUTH_USERS) 없이 바깥에서 열 수 있게 설정했습니다({why}). '
@@ -83,8 +84,13 @@ class WebSettings:
     def address(self) -> str:
         """``http://<host>:<port>`` to open on this PC: the bound address (an IPv6 one in
         brackets), or the loopback one for a bind to every address (``0.0.0.0`` → ``127.0.0.1``,
-        ``::`` → ``[::1]``)."""
+        ``::`` or any other spelling of it, ``0:0:0:0:0:0:0:0`` → ``[::1]``)."""
         host = WILDCARD_BINDS.get(self.host, self.host)
+        try:
+            if ipaddress.ip_address(host).is_unspecified:
+                host = WILDCARD_BINDS['::'] if ':' in host else WILDCARD_BINDS['0.0.0.0']
+        except ValueError:
+            pass   # a name
         host = f'[{host}]' if ':' in host else host
         return f'http://{host}:{self.port}'
 
@@ -105,9 +111,11 @@ class WebSettings:
 
 
 def _bindable(host: str) -> bool:
-    """A name or IPv4 address, or an IPv6 address without brackets."""
+    """A name or IPv4 address, or an IPv6 address without brackets and without a zone."""
     if ':' not in host:
         return bool(BIND_NAME.fullmatch(host))
+    if '%' in host:
+        return False
     try:
         ipaddress.IPv6Address(host)
     except ValueError:
@@ -116,14 +124,9 @@ def _bindable(host: str) -> bool:
 
 
 def _host_item(host: str) -> bool:
-    """A host name or IPv4 address, or an IPv6 address in brackets (as a ``Host`` header has it)."""
-    if host.startswith('[') and host.endswith(']'):
-        try:
-            ipaddress.IPv6Address(host[1:-1])
-        except ValueError:
-            return False
-        return True
-    return bool(HOST_NAME.fullmatch(host))
+    """A host name or IPv4 address, or an IPv6 address in brackets without a zone (as a ``Host``
+    header has it): ``access.valid_host``, the same rule as an origin's host."""
+    return access.valid_host(host)
 
 
 def _items(name: str, raw: Optional[str], what: str) -> list[str]:

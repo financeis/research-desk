@@ -283,10 +283,10 @@ python -m research_desk peers inspect
 | `PEERS_MAX_CONCURRENT_LLM` | peers build | **2** | 빌드 중 AI 동시 호출. 위 운영 원칙 6 |
 | `PEERS_PER_COMPANY_TIMEOUT_S` | peers build | 120 | 회사 하나의 추출(재추출 포함) 시간 한도(초). 넘으면 그 회사는 실패 |
 | `DART_MONGO_URL` / `DART_MONGO_DB` / `DART_MONGO_COLLECTION` | peers build | `mongodb://localhost:27017/` / `FS` / `A001_v2` | 사업보고서 텍스트 MongoDB(읽기만). 별도 저장소의 DART 수집 프로그램이 채운다. 주소에 비밀번호가 들어갈 수 있다 |
-| `WEB_HOST` | web | `127.0.0.1` | 웹 서버를 묶을 주소. `127.0.0.1`·`localhost`·`::1`(루프백)이 아니면 `WEB_AUTH_USERS`가 있어야 켜진다. `0.0.0.0`은 컨테이너 안처럼 앞단 HTTPS 프록시만 그 포트에 닿을 때만 쓴다. IPv6는 대괄호 없이(`::1`) |
+| `WEB_HOST` | web | `127.0.0.1` | 웹 서버를 묶을 주소. `127.0.0.1`·`localhost`·`::1`(루프백)이 아니면 `WEB_AUTH_USERS`가 있어야 켜진다. `0.0.0.0`은 컨테이너 안처럼 앞단 HTTPS 프록시만 그 포트에 닿을 때만 쓴다. IPv6는 대괄호 없이(`::1`), 영역 표시(`%eth0`) 없이 |
 | `WEB_PORT` | web | 8520 | 웹 서버 포트(1~65535). 정수가 아니거나 범위 밖이면 파이썬 오류로 1. 바꾸면 이 서버가 받는 자기 출처도 그 포트로 바뀐다(80·443이면 브라우저가 포트를 빼고 보내는 출처도 맞는다. 개발 서버 5173은 그대로 — 단 로그인이 켜져 있으면 5173 화면은 쓰기를 못 한다) |
-| `WEB_ALLOWED_HOSTS` | web | 없음 | 더 받을 `Host` 이름, 쉼표로 나눔(예: `desk.example.com`). HTTPS 터널·프록시의 도메인을 넣는다. 포트·`http://` 없이, IPv6는 `[::1]`처럼 대괄호 안. `*`는 받지 않는다. 하나라도 있으면 `WEB_AUTH_USERS`가 있어야 켜진다 |
-| `WEB_ALLOWED_ORIGINS` | web | 없음 | 쓰기 요청을 더 받을 출처, 쉼표로 나눔(예: `https://desk.example.com`). 스킴·호스트·포트까지 맞아야 한다 — `https://`만 넣으면 같은 호스트의 `http://`는 403. 경로 없이, `*`는 받지 않는다. 하나라도 있으면 `WEB_AUTH_USERS`가 있어야 켜진다. 이 PC가 아닌 `http://` 출처는 켤 때 주의 한 줄이 나온다 |
+| `WEB_ALLOWED_HOSTS` | web | 없음 | 더 받을 `Host` 이름, 쉼표로 나눔(예: `desk.example.com`). HTTPS 터널·프록시의 도메인을 넣는다. 포트·`http://` 없이, IPv6는 `[::1]`처럼 대괄호 안(영역 표시 `%eth0` 없이). 끝에 점을 찍거나(`desk.example.com.`) 공백·한글이 있으면 받지 않는다. `*`는 받지 않는다. 하나라도 있으면 `WEB_AUTH_USERS`가 있어야 켜진다 |
+| `WEB_ALLOWED_ORIGINS` | web | 없음 | 쓰기 요청을 더 받을 출처, 쉼표로 나눔(예: `https://desk.example.com`). 스킴·호스트·포트까지 맞아야 한다 — `https://`만 넣으면 같은 호스트의 `http://`는 403. 경로·`?`·`#` 없이, 포트는 1~65535(빈 `:`는 안 됨), 호스트는 `WEB_ALLOWED_HOSTS`와 같은 규칙. `*`는 받지 않는다. 하나라도 있으면 `WEB_AUTH_USERS`가 있어야 켜진다. 이 PC가 아닌 `http://` 출처는 켤 때 주의 한 줄이 나온다 |
 | `WEB_AUTH_USERS` | web | 없음(로그인 없음) | 웹 로그인 사용자 `이름:해시`, 여러 명은 쉼표로 한 줄에. 항목은 `python -m research_desk web --hash-password <이름>`으로 만든다. 있으면 `/api/health`를 뺀 모든 주소가 이름·비밀번호를 묻는다. 항목 하나라도 틀리면 서버가 켜지지 않는다(4). 바꾸면 웹 서버를 다시 켜야 반영된다. 해시도 비밀 값처럼 다룬다(docs/security.md) |
 
 숫자 설정(`PRICES_*`, `FLOWS_*`, `PEERS_*`, `WEB_PORT`)이 숫자가 아니면 그 명령은 준비 문제(4)가 아니라 파이썬 오류(1)로 끝난다. 웹 설정(`WEB_*`)은 `web` 명령이 켤 때 한 번 읽는다 — 바꾸면 웹 서버를 다시 켠다.
