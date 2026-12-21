@@ -47,9 +47,11 @@ unknown name is checked against a random hash, so it costs the same; a wrong one
 ``FAILED_LOGIN_DELAY_S`` before its 401. A header that is not Basic credentials (another scheme,
 bad base64, no colon, over 4096 bytes, a password over 1024 bytes — ``access.basic_credentials``)
 is a 401 at once, without any check or wait: it guesses no password. A name and password that passed are remembered (at most ``LOGIN_CACHE_SIZE``, 64,
-the oldest forgotten first) under an HMAC of ``이름\\0비밀번호`` with a secret made for this process,
+the oldest forgotten first) under an HMAC of ``<이름 길이>:<이름>\\0<비밀번호>`` with a secret made for this process,
 never under the header itself. Each request other than GET / HEAD / OPTIONS of a logged-in user
-leaves one line ``웹 쓰기 요청: <이름> <메서드> <경로>`` on the ``research_desk.web.audit`` logger; a
+leaves one line ``웹 쓰기 요청: <이름> <메서드> <경로> <상태>`` on the ``research_desk.web.audit`` logger,
+written after the answer with its status (503 when an exception came before any answer, ``-`` when
+the request was cut off before one); a
 wrong password leaves ``웹 로그인 실패: <이름> (<접속 주소>)`` there (the name only when it has the
 name shape; the address — the real peer, as ``serve()`` runs uvicorn with ``proxy_headers=False``
 — with control characters as ``?``). Neither line holds a password or a header.
@@ -330,9 +332,32 @@ class BasicLogin:
                                     headers={'WWW-Authenticate': CHALLENGE})
             await response(scope, receive, send)
             return
-        if scope['method'] not in SAFE_METHODS:
-            audit.info('웹 쓰기 요청: %s %s %s', name, scope['method'], _printable(scope['path']))
-        await self.app(scope, receive, send)
+        if scope['method'] in SAFE_METHODS:
+            await self.app(scope, receive, send)
+            return
+        await self._write(name, scope, receive, send)
+
+    async def _write(self, name: str, scope: Scope, receive: Receive, send: Send) -> None:
+        """A logged-in write, then its audit line with the answer's status — written after the
+        answer, so a write the origin or host check refused (403 / 400) or no address took (404)
+        is told from one that ran. An exception before any answer: 503 (``ServerErrorMiddleware``
+        answers it); cut off before any answer (the client went away): ``-``."""
+        answered: list[int] = []
+
+        async def status_send(message) -> None:
+            if message['type'] == 'http.response.start':
+                answered.append(message['status'])
+            await send(message)
+
+        failed = False
+        try:
+            await self.app(scope, receive, status_send)
+        except Exception:
+            failed = True
+            raise
+        finally:
+            status = answered[0] if answered else (503 if failed else '-')
+            audit.info('웹 쓰기 요청: %s %s %s %s', name, scope['method'], _printable(scope['path']), status)
 
     def _stopping_with_the_app(self, send: Send) -> Send:
         """``send`` of the lifespan: the check threads stop before the app reports it stopped."""
@@ -359,7 +384,8 @@ class BasicLogin:
         if credentials is None:
             return None   # no credentials (or too long to read): no password guessed, so no wait
         name, password = credentials
-        key = hmac.new(self._secret, f'{name}\0{password}'.encode('utf-8'), hashlib.sha256).digest()
+        # the name's length first: no name and password can be split another way into the same text
+        key = hmac.new(self._secret, f'{len(name)}:{name}\0{password}'.encode('utf-8'), hashlib.sha256).digest()
         if key in self._passed:
             self._passed.move_to_end(key)
             return self._passed[key]

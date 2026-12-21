@@ -48,6 +48,7 @@ AGAIN_PROMPT = '비밀번호 확인: '
 NOT_A_TERMINAL = '입력이 터미널이 아니어서 비밀번호를 입력에서 한 줄씩 읽습니다(화면에 보일 수 있습니다).'
 TOO_SHORT = '비밀번호는 {chars}자 이상이어야 합니다. 아무것도 만들지 않았습니다.'
 TOO_LONG = '비밀번호는 UTF-8로 {limit}바이트 이하여야 합니다(한글은 한 글자에 3바이트). 아무것도 만들지 않았습니다.'
+HAS_NUL = '비밀번호에 NUL 문자(\\0)는 쓸 수 없습니다. 아무것도 만들지 않았습니다.'
 DIFFERENT = '두 비밀번호가 다릅니다. 아무것도 만들지 않았습니다. 다시 실행하세요.'
 NOT_READ = '비밀번호를 읽지 못했습니다. 아무것도 만들지 않았습니다.'
 NOT_STARTED = '웹 서버를 켜지 않았습니다. 이유: '
@@ -110,6 +111,9 @@ def make_login_entry(name: str) -> int:
             return 1
         if len(password.encode('utf-8')) > MAX_PASSWORD_BYTES:
             print(TOO_LONG.format(limit=MAX_PASSWORD_BYTES), file=sys.stderr)
+            return 1
+        if '\0' in password:
+            print(HAS_NUL, file=sys.stderr)
             return 1
         again = _read_password(AGAIN_PROMPT)
     except EOFError:

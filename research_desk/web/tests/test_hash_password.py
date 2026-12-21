@@ -116,6 +116,14 @@ def test_a_password_over_1024_bytes_is_refused_before_it_is_asked_again(typed, c
     assert typed.asked == ['비밀번호: ']
 
 
+def test_a_password_with_a_nul_is_refused_before_it_is_asked_again(typed, capsys):
+    """A NUL is no character anyone types; refused so no entry can hold one."""
+    typed.answers.extend(['long password\0part', 'long password\0part'])
+    assert main(['web', '--hash-password', 'kim']) == 1
+    assert capsys.readouterr() == ('', '비밀번호에 NUL 문자(\\0)는 쓸 수 없습니다. 아무것도 만들지 않았습니다.\n')
+    assert typed.asked == ['비밀번호: ']
+
+
 def test_1024_bytes_are_allowed(typed, capsys):
     password = '가' * 340 + 'pppp'   # 1024 bytes
     typed.answers.extend([password, password])

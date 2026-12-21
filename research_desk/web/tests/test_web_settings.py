@@ -358,7 +358,7 @@ def test_serve_with_the_login_sends_the_audit_lines_to_stderr(served, monkeypatc
     with TestClient(app) as client:
         client.post(UNDO, headers=basic('kim', PASSWORD))
     err = capsys.readouterr().err
-    assert f'웹 쓰기 요청: kim POST {UNDO}' in err
+    assert f'웹 쓰기 요청: kim POST {UNDO} 409' in err   # the answer's status at the end
     assert PASSWORD not in err and 'Basic ' not in err
 
 

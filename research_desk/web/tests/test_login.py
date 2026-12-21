@@ -711,7 +711,8 @@ def test_without_login_another_sites_reads_are_not_refused(app):
 
 # ── the audit lines ──────────────────────────────────────────────────────────
 
-def test_a_logged_in_write_leaves_one_line_with_the_name_method_and_path(login_app, caplog):
+def test_a_logged_in_write_leaves_one_line_with_the_name_method_path_and_status(login_app, caplog):
+    """Changed on purpose: the line ends with the answer's status (it is written after it)."""
     credentials = basic('kim', PASSWORD)
     with caplog.at_level(logging.INFO, logger=AUDIT), TestClient(login_app) as client:
         client.get('/', headers=credentials)
@@ -720,9 +721,9 @@ def test_a_logged_in_write_leaves_one_line_with_the_name_method_and_path(login_a
         client.delete('/api/reports/7/analysis', headers=credentials)
         client.post('/api/review/undo/a%0Ab', headers=credentials)
     lines = audit_lines(caplog)
-    assert lines == ['웹 쓰기 요청: kim POST /api/review/undo/unknown',
-                     '웹 쓰기 요청: kim DELETE /api/reports/7/analysis',
-                     '웹 쓰기 요청: kim POST /api/review/undo/a?b']   # one line, even with %0A
+    assert lines == ['웹 쓰기 요청: kim POST /api/review/undo/unknown 409',
+                     '웹 쓰기 요청: kim DELETE /api/reports/7/analysis 503',
+                     '웹 쓰기 요청: kim POST /api/review/undo/a?b 409']   # one line, even with %0A
     token = credentials['Authorization'].split()[1]
     for record in caplog.records:
         assert PASSWORD not in record.getMessage() and token not in record.getMessage()
@@ -736,6 +737,72 @@ async def test_the_client_address_in_a_failed_login_line_is_printable(login_app,
         async with httpx.AsyncClient(transport=transport, base_url='http://testserver') as client:
             assert (await client.get('/', headers=basic('kim', 'wrong password!!'))).status_code == 401
     assert audit_lines(caplog) == ['웹 로그인 실패: kim (10.0.0.9?웹 로그인 실패: kim (1.2.3.4)?)']
+
+
+def test_the_write_line_is_written_after_the_answer_with_its_status(login_app, caplog):
+    """A write the origin or host check refuses, or that no address takes, is told from one that
+    ran: the line comes after the answer and carries its status."""
+    seen_while_running = []
+
+    async def probe():
+        seen_while_running.append(list(audit_lines(caplog)))
+        return {'ok': True}
+
+    async def broken():
+        raise RuntimeError('boom')
+
+    login_app.post('/api/probe')(probe)
+    login_app.post('/api/broken')(broken)
+    login = basic('kim', PASSWORD)
+    with caplog.at_level(logging.INFO, logger=AUDIT), TestClient(login_app, raise_server_exceptions=False) as client:
+        assert client.post('/api/probe', headers=login).json() == {'ok': True}
+        assert client.post(UNDO, headers=login | {'Origin': 'https://evil.com'}).status_code == 403
+        assert client.post(UNDO, headers=login | {'host': 'evil.com'}).status_code == 400
+        assert client.post('/api/nowhere', headers=login).status_code == 404
+        assert client.post('/api/health', headers=login).status_code == 405
+        assert client.post('/api/broken', headers=login).status_code == 503
+    assert seen_while_running == [[]]   # nothing written before the answer
+    assert audit_lines(caplog) == ['웹 쓰기 요청: kim POST /api/probe 200',
+                                   f'웹 쓰기 요청: kim POST {UNDO} 403',
+                                   f'웹 쓰기 요청: kim POST {UNDO} 400',
+                                   '웹 쓰기 요청: kim POST /api/nowhere 404',
+                                   '웹 쓰기 요청: kim POST /api/health 405',
+                                   '웹 쓰기 요청: kim POST /api/broken 503']
+
+
+async def test_a_write_cut_off_before_any_answer_is_logged_with_a_dash(users, caplog):
+    async def cut_off(scope, receive, send):
+        raise asyncio.CancelledError()   # the client went away while the write ran
+
+    login = BasicLogin(cut_off, users=users)
+    scope = {'type': 'http', 'method': 'POST', 'path': UNDO, 'raw_path': UNDO.encode(), 'query_string': b'',
+             'headers': [(b'host', b'testserver'),
+                         (b'authorization', basic('kim', PASSWORD)['Authorization'].encode())],
+             'client': ('127.0.0.1', 5), 'server': ('testserver', 80), 'scheme': 'http'}
+
+    async def receive():
+        return {'type': 'http.request', 'body': b'', 'more_body': False}
+
+    async def send(message):
+        raise AssertionError('nothing is answered')
+
+    try:
+        with caplog.at_level(logging.INFO, logger=AUDIT), pytest.raises(asyncio.CancelledError):
+            await login(scope, receive, send)
+    finally:
+        login.close()
+    assert audit_lines(caplog) == [f'웹 쓰기 요청: kim POST {UNDO} -']
+
+
+def test_a_name_cannot_borrow_a_remembered_login_across_the_separator(dist, pauses, checks):
+    """The memory's key is an HMAC of the name, its length and the password: ``kim\0part1`` with
+    ``part2…`` is not ``kim`` with ``part1\0part2…``, even when that is kim's password."""
+    password = 'part1\0part2 long enough'
+    app = create_app(dist=dist, users={'kim': access.parse_hash(access.hash_password(password))})
+    with TestClient(app) as client:
+        assert client.get('/', headers=basic('kim', password)).status_code == 200
+        borrowed = client.get('/', headers=basic('kim\0part1', 'part2 long enough'))
+    assert borrowed.status_code == 401
 
 
 def test_a_wrong_password_leaves_one_line_without_the_password(login_app, caplog):
