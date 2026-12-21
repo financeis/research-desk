@@ -122,7 +122,10 @@ STORED_DIFFERS = "보관소가 돌려준 ETag가 올린 파일의 md5와 다릅�
 
 _BUCKET_RE = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
 _REGION_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
-_MISSING_CODES = ("NoSuchKey", "NotFound", "404")
+# Only the store's own answer means "no such object". A 404 without it — an empty or plain-text
+# body, which botocore turns into the code "404", or "NotFound" — comes from a proxy or a wrong
+# host, and reading it as "missing" would send a healthy report to review.
+_MISSING_CODES = ("NoSuchKey",)
 
 
 class StorageConfigError(Exception):
@@ -424,7 +427,8 @@ def _unavailable(remote: RemoteSettings, operation: str, exc: Optional[BaseExcep
 
 
 def _is_missing(exc: BaseException) -> bool:
-    """A missing object (not a missing bucket: that is a setting problem, not a missing file)."""
+    """A missing object: the store's ``NoSuchKey`` only (not a missing bucket, which is a setting
+    problem, and not a bare 404 from something in between)."""
     code, _ = _error_code(exc)
     return code in _MISSING_CODES
 

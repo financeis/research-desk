@@ -574,3 +574,16 @@ def test_a_download_ends_well_inside_the_row_deadline():
     from research_desk.tagger import settings as tagger_settings
 
     assert pdfstore.cache_download_bound_s() <= tagger_settings.DEFAULT_PER_ROW_DEADLINE_S / 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", ["404", "NotFound"])
+async def test_a_404_that_is_not_no_such_key_is_not_an_unreadable_report(tagger_env, tmp_path, code):
+    """A proxy or a wrong host answering 404 must not send a healthy report to review."""
+    from research_desk.core.pdfstore import StorageUnavailable
+    from research_desk.core.tests.fake_s3 import client_error, remote_store
+    tagger_env.setenv("STORAGE_BASE_DIR", str(tmp_path / "reports"))
+    bucket = remote_store(tagger_env)
+    bucket.errors["get_object"] = client_error(code, 404, "GetObject")
+    with pytest.raises(StorageUnavailable):
+        await extract_pdf({"file_path": "1_x.pdf"})

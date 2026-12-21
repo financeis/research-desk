@@ -535,7 +535,10 @@ def test_outside_the_folder_never_asks_the_bucket(s3, storage):
 
 
 @pytest.mark.parametrize("code,status", [("NoSuchBucket", 404), ("AccessDenied", 403),
-                                         ("InternalError", 500), ("SlowDown", 503)])
+                                         ("InternalError", 500), ("SlowDown", 503),
+                                         # a 404 without the store's NoSuchKey: a proxy, a wrong
+                                         # host — never "the report has no PDF"
+                                         ("404", 404), ("NotFound", 404)])
 def test_other_bucket_errors_are_unavailable_not_missing(s3, storage, code, status):
     s3.errors["get_object"] = client_error(code, status, "GetObject")
     with pytest.raises(StorageUnavailable) as exc:
@@ -949,3 +952,36 @@ def test_the_body_is_read_in_small_pieces(s3, storage, monkeypatch):
     pdfstore.local_pdf("a.pdf")
     # small pieces: the deadline is checked between pieces, so one piece is the most it overruns
     assert sizes == [pdfstore.PIECE_BYTES] and pdfstore.PIECE_BYTES == 64 * 1024
+
+
+# ── a 404 is "no such object" only when the store says NoSuchKey ─────────────
+
+_NO_SUCH_KEY = ('<?xml version="1.0" encoding="UTF-8"?><Error><Code>NoSuchKey</Code>'
+                '<Message>The specified key does not exist.</Message><Key>pdf/a.pdf</Key></Error>')
+
+
+@pytest.mark.parametrize("headers,body", [
+    ({}, b""),                                                       # no body at all
+    ({"Content-Type": "text/plain"}, b"Not Found"),                  # a proxy's plain text
+    ({"Content-Type": "text/html"}, b"<html><body><h1>404 Not Found</h1></body></html>"),
+], ids=["empty", "plain-text", "html"])
+def test_the_real_client_reads_a_404_without_no_such_key_as_unavailable(monkeypatch, s3, storage,
+                                                                         headers, body):
+    client, sent = _wire_client(lambda request: AWSResponse(request.url, 404, headers, _Raw(body)),
+                                purpose=pdfstore.CACHE)
+    monkeypatch.setattr(pdfstore, "_build_client", lambda remote, purpose: client)
+    with pytest.raises(StorageUnavailable) as exc:
+        pdfstore.local_pdf("a.pdf")
+    assert "HTTP 404" in str(exc.value)
+    assert not (storage / "a.pdf").exists() and _leftovers(storage) == []
+    _assert_no_secrets(str(exc.value))
+
+
+def test_the_real_client_reads_no_such_key_as_file_missing(monkeypatch, s3, storage):
+    client, _ = _wire_client(lambda request: AWSResponse(
+        request.url, 404, {"Content-Type": "application/xml"}, _Raw(_NO_SUCH_KEY.encode())),
+        purpose=pdfstore.CACHE)
+    monkeypatch.setattr(pdfstore, "_build_client", lambda remote, purpose: client)
+    with pytest.raises(PDFNotFound) as exc:
+        pdfstore.local_pdf("a.pdf")
+    assert exc.value.message == FILE_MISSING
