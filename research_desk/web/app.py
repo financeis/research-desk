@@ -21,7 +21,10 @@ happens in the features. The common devices are the old app's (langgraph_tagger/
 - Any other unexpected error → logged with its traceback, 503 with a fixed sentence.
 
 Login (``users``, the parsed ``WEB_AUTH_USERS``; none by default): ``BasicLogin``, HTTP Basic over
-every address but ``/api/health`` (the screen files too), added last so it runs first. First, a
+every request but ``GET /api/health`` (the screen files too, and any other method on
+``/api/health``), added last so it runs first. It is the one door: only the lifespan and ``GET
+/api/health`` pass it untouched, and a websocket is closed with 1008 before it is accepted (there
+is no websocket address, and none may open without the login). First, a
 request the browser marks ``Sec-Fetch-Site: cross-site`` is 403 ``허용되지 않은 요청입니다.``
 unless it is a top-level move to a page (GET with ``Sec-Fetch-Mode: navigate`` and
 ``Sec-Fetch-Dest: document`` or none): another site's image tag, frame or script would otherwise
@@ -84,6 +87,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import Headers
 from starlette.responses import PlainTextResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.websockets import WebSocketClose
 
 from research_desk.core.settings import NotReady
 from research_desk.features import companies, compare, coverage, flows, freshness, peers, reports, review
@@ -227,7 +231,7 @@ class _Busy(Exception):
 
 
 class BasicLogin:
-    """HTTP Basic login over the whole app but ``OPEN_PATH`` (see the module text).
+    """HTTP Basic login over the whole app but ``GET OPEN_PATH`` (see the module text).
 
     Pure ASGI, so a PDF streams through it untouched. ``users``: name → ``access.PasswordHash``.
     The passed-login memory lives on the event loop thread; ``access.verify`` runs on the login's
@@ -255,7 +259,13 @@ class BasicLogin:
         if scope['type'] == 'lifespan':
             await self.app(scope, receive, self._stopping_with_the_app(send))
             return
-        if scope['type'] != 'http' or scope['path'] == OPEN_PATH:
+        if scope['type'] != 'http':
+            # No feature has a websocket address, and none may ever open one without the login:
+            # closed before it is accepted (the server answers the handshake 403).
+            if scope['type'] == 'websocket':
+                await WebSocketClose(code=1008)(scope, receive, send)
+            return
+        if scope['method'] == 'GET' and scope['path'] == OPEN_PATH:
             await self.app(scope, receive, send)
             return
         headers = Headers(scope=scope)

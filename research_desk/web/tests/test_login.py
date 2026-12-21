@@ -2,9 +2,12 @@
 
 - Without users (``create_app()`` or an empty mapping) there is no login at all: the app of the
   other web tests, untouched.
-- With users every address but ``/api/health`` answers 401 ``{"detail": "인증이 필요합니다."}`` with
-  ``WWW-Authenticate: Basic realm="Research Desk", charset="UTF-8"`` until a known name and its
-  password come — the screen (``/``), its files (``/assets``) and ``/openapi.json`` too.
+- With users every request but ``GET /api/health`` answers 401 ``{"detail": "인증이 필요합니다."}``
+  with ``WWW-Authenticate: Basic realm="Research Desk", charset="UTF-8"`` until a known name and
+  its password come — the screen (``/``), its files (``/assets``), ``/openapi.json`` and any other
+  method on ``/api/health`` too. The login is the one door: only the lifespan and ``GET
+  /api/health`` pass it untouched; a websocket is closed with 1008 (with or without a login, from
+  any site), and nothing behind the login runs for it.
 - A wrong password, an unknown name (checked against a random hash: the same scrypt work) or a
   header that is not Basic credentials is a 401 after the failure wait; no header at all is a 401
   without the wait (a browser's first request) and without any check.
@@ -37,7 +40,9 @@ import time
 
 import httpx
 import pytest
+from fastapi import WebSocket
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from research_desk.features.companies import service as companies_service
 from research_desk.web import access
@@ -152,6 +157,85 @@ def test_health_is_open_whatever_is_sent(login_app, checks, headers):
         response = client.get('/api/health', headers=headers)
     assert (response.status_code, response.json()) == (200, {'status': 'ok'})
     assert checks == []
+
+
+@pytest.mark.parametrize('method', ['POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'])
+def test_only_get_of_health_is_open(login_app, checks, pauses, method):
+    with TestClient(login_app) as client:
+        refused = client.request(method, '/api/health')
+        logged_in = client.request(method, '/api/health', headers=basic('kim', PASSWORD))
+    assert refused.status_code == 401
+    assert refused.headers['www-authenticate'] == CHALLENGE
+    if method != 'HEAD':
+        assert refused.json() == UNAUTHORIZED
+    assert logged_in.status_code == 405   # then the old answer: /api/health has GET only
+
+
+def test_a_write_to_health_from_another_site_is_refused_before_anything_runs(login_app, checks, caplog):
+    """Without the login nothing behind it may run: not the origin check, whose malformed-origin
+    error once answered an anonymous caller 503 with a traceback in the log."""
+    with caplog.at_level(logging.INFO), TestClient(login_app, raise_server_exceptions=False) as client:
+        cross_site = client.post('/api/health', headers={'Origin': 'http://[', 'Sec-Fetch-Site': 'cross-site'})
+        anonymous = client.post('/api/health', headers={'Origin': 'http://['})
+    assert (cross_site.status_code, cross_site.json()) == (403, FORBIDDEN)
+    assert (anonymous.status_code, anonymous.json()) == (401, UNAUTHORIZED)
+    assert checks == []
+    assert not [record for record in caplog.records if record.name == 'research_desk.web.app']
+
+
+def websocket_app(dist, users, reached: list):
+    """A login app with a websocket address (the app has none: one may never open unlogged)."""
+    app = create_app(dist=dist, users=users)
+
+    @app.websocket('/ws-secret')
+    async def secret(websocket: WebSocket):
+        reached.append(websocket.url.path)
+        await websocket.accept()
+        await websocket.send_text('secret')
+        await websocket.close()
+
+    return app
+
+
+@pytest.mark.parametrize('headers', [{}, basic('kim', PASSWORD),
+                                     {'Origin': 'https://evil.com', 'Sec-Fetch-Site': 'cross-site'}],
+                         ids=['nothing', 'logged in', 'another site'])
+@pytest.mark.parametrize('address', ['/ws-secret', '/api/health', '/'])
+def test_a_websocket_is_closed_with_1008_under_login(dist, users, checks, headers, address):
+    reached = []
+    app = websocket_app(dist, users, reached)
+    with TestClient(app) as client:
+        with pytest.raises(WebSocketDisconnect) as excinfo:
+            with client.websocket_connect(address, headers=headers):
+                pass
+    assert excinfo.value.code == 1008
+    assert reached == [] and checks == []
+
+
+def test_without_login_a_websocket_is_left_to_the_app(dist):
+    reached = []
+    app = create_app(dist=dist)
+
+    @app.websocket('/ws-open')
+    async def open_socket(websocket: WebSocket):
+        reached.append(websocket.url.path)
+        await websocket.accept()
+        await websocket.send_text('local')
+        await websocket.close()
+
+    with TestClient(app) as client, client.websocket_connect('/ws-open') as websocket:
+        assert websocket.receive_text() == 'local'
+    assert reached == ['/ws-open']
+
+
+async def test_the_login_lets_the_lifespan_through(dist, users):
+    events = []
+    app = create_app(dist=dist, users=users)
+    app.router.on_startup.append(lambda: events.append('started'))
+    app.router.on_shutdown.append(lambda: events.append('stopped'))
+    async with serving(app) as client:
+        assert (await client.get('/api/health')).status_code == 200
+    assert events == ['started', 'stopped']
 
 
 def test_the_right_password_opens_the_screen_its_files_and_the_api(login_app, checks):
