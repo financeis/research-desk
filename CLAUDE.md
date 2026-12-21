@@ -23,6 +23,7 @@ telegram_report/
 │   ├── engineering-notes.md         ← 함정, 디버깅하지 말 무해한 경고, 반복 작업 점검표
 │   ├── operations.md                ← 설치, 명령, 웹앱, 매일 주가·수급 갱신, 연 1회 유사 기업 계산, 운영 원칙(동시 처리 2·배치 10·백필·자동 처리 사건·겹쳐 돌리지 않기), 모니터링, 모델, 설정 목록, 마이그레이션
 │   ├── contracts.md                 ← 화면이 쓰는 웹 API, 명령·스크립트의 인자·출력·종료 코드
+│   ├── migration.md                 ← 다른 PC로 옮기는 순서: 접속 점검, 멈추기, DB 덤프, PDF 올리기, 꾸러미, 비밀 값, 예행연습, 새 PC 설치, 옛 PC 정리
 │   ├── tracking/
 │   │   ├── status.md                ← 끝난 것 / 남은 것
 │   │   ├── decisions/               ← 되돌리기 어려운 선택과 그 이유 (index.md + 번호별 기록)
@@ -79,6 +80,7 @@ telegram_report/
 - **분류 체계 값(리포트 종류·사유·발행처 종류)이나 종목표를 바꾸기 전:** `docs/business-rules.md`의 값 집합과 종목표 버전 — DB 제약과 LLM 응답 모양을 함께 바꿔야 한다.
 - **발행처 사전(`research_desk/tagger/vocabulary/publishers.yaml`)을 고치기 전:** `docs/operations.md`의 "다시 분류 대기" — 사전 원문이 분류 AI 요청에 그대로 들어가므로 백필 중에는 고치지 않고, 고친 뒤 `tag requeue`로 해당 행을 다시 분류한다.
 - **호스트·출처 검사, PDF 내주기, 비밀 값을 건드리기 전:** `docs/security.md`.
+- **다른 PC·서버로 옮기거나 다른 사람에게 웹앱을 열기 전:** `docs/migration.md`(순서와 지킬 것 — 수집·분류·매일 갱신은 한 번에 한 PC에서만), `docs/security.md`의 "다른 기기에서 접속", `docs/operations.md`의 "설치 점검"·"원격 PDF 보관소로 옮기기"·"웹 서버 컨테이너".
 - **`.ps1` 스크립트나 `.githooks/`를 고치기 전:** `docs/standards.md`의 스크립트 규칙(PowerShell 5.1, BOM, LF).
 - **명령을 새로 붙이거나 기능 창구(`__init__.py`)에 이름을 더하기 전:** `docs/standards.md`의 "명령이 있는 기능의 창구", `research_desk/features/AGENTS.md`의 "새 기능 붙이기" 3 — 창구가 FastAPI를 부르면 모든 명령이 깨진다.
 - **유사 기업 계산(`features/peers`)의 프롬프트·스키마·입력 조립·동의어표·등급을 건드리기 전:** `docs/business-rules.md`의 유사 기업·후보 규칙, `docs/standards.md`의 프로필 버전 규칙, `docs/engineering-notes.md`의 프로필 교체·임베딩·빌드 캐시 함정.
