@@ -19,7 +19,7 @@
 ## 맡지 않는 일
 
 - `research_desk.collector`, `research_desk.tagger`, `research_desk.web`, `research_desk.cli`는 import하지 않는다. 구조 검사가 `R5 기능`으로 막는다. 수집·분류는 각자의 칸이, 서버 조립은 `web`이, 명령어 목록은 `cli.py`가 맡는다.
-- 외부 도구 `supabase`, `asyncpg`, `openai`, `anthropic`, `dotenv`, `fitz`/`pymupdf`, `pymongo`/`bson`, `httpx`, `telethon`, `langgraph`는 import하지 않는다(`R9 외부 도구`). DB 연결은 `core.db`, AI 호출·임베딩은 `core.llm`, PDF는 `core.pdf`, MongoDB는 `core.mongo`, KIS는 `core.kis`, `.env` 읽기는 `core.settings.load_env()`로 한다.
+- 외부 도구 `supabase`, `asyncpg`, `openai`, `anthropic`, `dotenv`, `fitz`/`pymupdf`, `pymongo`/`bson`, `httpx`, `boto3`/`botocore`, `telethon`, `langgraph`는 import하지 않는다(`R9 외부 도구`). DB 연결은 `core.db`, AI 호출·임베딩은 `core.llm`, PDF는 `core.pdf`(PDF 파일을 찾는 일은 원격 보관소까지 보는 `core.pdfstore.local_pdf`), MongoDB는 `core.mongo`, KIS는 `core.kis`, `.env` 읽기는 `core.settings.load_env()`로 한다.
 - 주인이 아닌 표는 직접 다루지 않는다(`R11 표 주인`). 검사 대상은 `.table('<표>')` 호출과, docstring이 아닌 문자열 안의 `FROM`/`UPDATE`/`INTO`/`JOIN <표>`다. 남의 표 데이터는 주인 기능의 공개 창구로 받는다. `failed_attempts`는 수집기 표라 어떤 기능도 만지지 않는다.
 - "분석 대상"(`tagging_status ∈ {auto, verified}` 그리고 `out_of_scope_reason IS NULL`)과 "분석 대상 외 행 모양"의 정의는 `domain.reports`에만 있다. `('auto', 'verified')` 같은 값을 기능 안에 다시 적지 말고 `IN_SCOPE_STATUSES`, `is_in_scope`, `oos_row_shape`, `OOS_REASONS`를 쓴다. 종목표 읽기·조회·버전 확인은 `domain.stocks`가 한다.
 - DB 구조(표·열·제약)는 기능 코드가 만들거나 바꾸지 않는다. `migrations/NNN_*.sql`을 번호 순서대로 더하고, 사람이 Supabase SQL 편집기나 직접 연결로 한 번 적용한다. 자동 적용 장치는 없다.

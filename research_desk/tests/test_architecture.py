@@ -766,6 +766,41 @@ def test_r9_mongodb_and_http_tools_stay_in_core(tmp_path):
     assert "`pymongo`" in inside_a_function.message and "research_desk/core/" in inside_a_function.message
 
 
+def test_r9_the_s3_client_stays_in_core(tmp_path):
+    root = make_tree(tmp_path, {
+        "core/pdfstore.py": """
+            def _build_client(remote):
+                import boto3
+                from botocore.config import Config
+                return boto3.session.Session().client("s3", config=Config())
+        """,
+        "collector/archive.py": """
+            import boto3
+            from botocore.exceptions import ClientError
+
+
+            def push():
+                from boto3.s3.transfer import TransferConfig
+                return TransferConfig
+        """,
+        "tagger/nodes/extract_pdf.py": "import botocore\n",
+        "features/reports/service.py": "from botocore.exceptions import ClientError\n",
+        "web/app.py": "import boto3\n",
+        "cli.py": "import botocore.session\n",
+        "collector/tests/test_archive.py": "import boto3\nfrom botocore.exceptions import ClientError\n",
+    })
+    violations = check_tree(root)
+    assert hits(violations) == (
+        at("collector/archive.py", 1, 2, 6, rule="R9 외부 도구")
+        | at("tagger/nodes/extract_pdf.py", 1, rule="R9 외부 도구")
+        | at("features/reports/service.py", 1, rule="R9 외부 도구")
+        | at("web/app.py", 1, rule="R9 외부 도구")
+        | at("cli.py", 1, rule="R9 외부 도구")
+    )
+    (inside_a_function,) = [v for v in violations if v.path.endswith("collector/archive.py") and v.line == 6]
+    assert "`boto3`" in inside_a_function.message and "research_desk/core/" in inside_a_function.message
+
+
 def test_r10_old_code_is_never_imported_even_by_tests(tmp_path):
     root = make_tree(tmp_path, {
         "core/settings.py": "import config\n",

@@ -28,7 +28,7 @@
 | `R6 순환 금지` | 기능 사이 의존은 서로 물고 물리지 않는다 |
 | `R7 web` | `web`은 `core`·`domain`·자기 칸·기능의 공개 창구만 import한다. `import research_desk.features`(묶음 전체)도 안 된다 |
 | `R8 입구` | `cli.py`·`__main__.py`는 각 칸의 등록 함수와 `core`·`domain` 함수를 쓴다. 기능은 공개 창구로만 쓴다. 다른 칸은 `cli`·`__main__`을 import하지 않는다 |
-| `R9 외부 도구` | `supabase`, `asyncpg`, `openai`, `anthropic`, `dotenv`, `fitz`/`pymupdf`, `pymongo`/`bson`, `httpx`는 `core` 안에서만 import한다. `telethon`은 `collector`, `langgraph`는 `tagger` 안에서만 쓴다 |
+| `R9 외부 도구` | `supabase`, `asyncpg`, `openai`, `anthropic`, `dotenv`, `fitz`/`pymupdf`, `pymongo`/`bson`, `httpx`, `boto3`/`botocore`는 `core` 안에서만 import한다. `telethon`은 `collector`, `langgraph`는 `tagger` 안에서만 쓴다 |
 | `R10 옛 코드` | `langgraph_tagger`와 옛 루트 모듈 이름(`collector`, `config`, `storage`, `telegram_client`, `main`)을 최상위 이름으로 import하지 않는다(테스트 포함) |
 | `R11 표 주인` | `.table('<표>')` 호출(별칭 `.from_('<표>')` 포함)과, 문서 설명문이 아닌 문자열 안의 `FROM`/`UPDATE`/`INTO`/`JOIN <표>`는 그 표의 주인 칸에만 있다. `reports` → `collector`, `tagger`, `features/review`, `features/reports` / `failed_attempts` → `collector` / `report_summaries` → `features/analysis` / `stock_price_snapshot`·`price_update_runs`·`stock_price_daily` → `features/prices` / `company_profiles`·`company_segments`·`company_embeddings`·`segment_embeddings`·`peer_builds` → `features/peers` / `investor_flow_daily`·`investor_flow_runs`·`investor_flow_days`·`investor_flow_stocks` → `features/flows` |
 

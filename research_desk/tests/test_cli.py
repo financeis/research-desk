@@ -73,7 +73,7 @@ ENV = ('TELEGRAM_API_ID', 'TELEGRAM_API_HASH', 'TELEGRAM_CHANNEL', 'TELEGRAM_CHA
 NOT_LOADED_WITHOUT_A_COMMAND = ('fastapi', 'uvicorn', 'research_desk.web.app', 'langgraph', 'pymongo',
                                 'research_desk.features.peers.router',
                                 'research_desk.features.peers.service',
-                                'research_desk.features.flows.router')
+                                'research_desk.features.flows.router', 'boto3', 'botocore')
 DB_REASON = 'DB 접속 설정(SUPABASE_URL, SUPABASE_SERVICE_KEY)이 없습니다'
 
 # The first header cell has a line break inside quotes, like the real file.

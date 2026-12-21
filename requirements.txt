@@ -13,6 +13,9 @@ asyncpg>=0.29
 pymongo>=4.6,<5.0
 # KIS Open API over HTTPS (research_desk.core.kis); also a dependency of openai and supabase
 httpx>=0.26,<1.0
+# Remote PDF store (research_desk.core.pdfstore): an S3-compatible bucket (Cloudflare R2).
+# The client settings there (checksums only when required) are written for botocore >= 1.36.
+boto3>=1.36,<2.0
 # Observability: LangSmith auto-traces LangGraph runs when LANGSMITH_TRACING=true.
 # wrap_openai / wrap_anthropic (langsmith.wrappers) nest LLM calls under graph spans.
 langsmith>=0.4,<1.0

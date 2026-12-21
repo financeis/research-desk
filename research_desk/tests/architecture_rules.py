@@ -85,6 +85,8 @@ EXTERNAL_TOOL_AREAS = {
     "pymongo": "core",  # core.mongo
     "bson": "core",  # pymongo의 BSON 패키지
     "httpx": "core",  # core.kis (KIS Open API)
+    "boto3": "core",  # core.pdfstore (원격 PDF 보관소, S3 호환)
+    "botocore": "core",  # boto3의 바탕 패키지
     "telethon": "collector",
     "langgraph": "tagger",
 }

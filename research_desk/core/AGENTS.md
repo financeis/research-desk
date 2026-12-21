@@ -1,4 +1,4 @@
-# research_desk/core/ — 공용 설비: 설정, DB 연결, AI 호출·임베딩, KIS Open API, MongoDB 읽기, PDF 파일
+# research_desk/core/ — 공용 설비: 설정, DB 연결, AI 호출·임베딩, KIS Open API, MongoDB 읽기, PDF 파일과 원격 PDF 보관소
 
 ## 맡는 일
 
@@ -8,7 +8,8 @@
 - `kis.py`: 한국투자증권 Open API 클라이언트 `KisClient`(접근 토큰, 수정주가 일봉 `daily_prices`, 현재가 `quote`, 종목별 투자자매매동향(일별) `investor_daily`, 호출 간격·재시도·키 가리기), 오류 `KisError`.
 - `mongo.py`: MongoDB 읽기 핸들 `mongo_collection`과 접속 확인 `ping`.
 - `pdf.py`: 저장 폴더 안의 PDF인지 확인(`resolve_in_storage`), 쪽별 글자, 쪽 수, 쪽 그림(PNG), AI에게 보낼 여러 쪽 그림을 크기 한도 안에서 그리기(`render_pages_fitting`). PyMuPDF를 쓰는 모든 호출은 프로세스 전체 잠금 하나(`_PYMUPDF_LOCK`)로 줄 세운다. import할 때 MuPDF가 오류·경고를 stdout에 직접 찍지 못하게 끈다(`pymupdf.TOOLS.mupdf_display_errors(False)`·`mupdf_display_warnings(False)`) — 명령의 stdout은 JSON 하나여야 하는데, 어떤 PDF는 `MuPDF error: format error: …`를 그 앞에 끼워 넣었다. 끄지 않는다. 오류는 지금처럼 예외나 빈 결과로 드러난다.
-- 외부 도구 `supabase`·`asyncpg`·`openai`·`anthropic`·`dotenv`·`fitz`/`pymupdf`·`pymongo`/`bson`·`httpx`는 저장소 전체에서 이 칸만 import한다. DB 연결·AI 호출·외부 API·PDF 열기·`.env` 읽기를 한곳에 모아 두어, 나중에 서버를 옮기거나 공급자를 바꿀 때 고칠 범위가 이 칸으로 줄어든다.
+- `pdfstore.py`: 원격 PDF 보관소(S3 호환, 대상은 Cloudflare R2)와 그 캐시인 저장 폴더(`STORAGE_BASE_DIR`). PDF를 읽는 모든 곳이 부르는 한 입구 `local_pdf`, 수집기가 부르는 `upload_pdf`, `pdfs` 명령이 쓰는 `put_file`·`download_to`·`remote_listing`·`object_name`·`etag_matches`, 설정 확인 `remote_settings`, 오류 `StorageConfigError`(설정이 틀림)·`StorageUnavailable`(지금 보관소를 못 씀). 설정 `STORAGE_REMOTE`가 비어 있으면 보관소를 쓰지 않고 지금과 똑같이 로컬만 본다.
+- 외부 도구 `supabase`·`asyncpg`·`openai`·`anthropic`·`dotenv`·`fitz`/`pymupdf`·`pymongo`/`bson`·`httpx`·`boto3`/`botocore`는 저장소 전체에서 이 칸만 import한다. DB 연결·AI 호출·외부 API·PDF 열기·원격 보관소·`.env` 읽기를 한곳에 모아 두어, 나중에 서버를 옮기거나 공급자를 바꿀 때 고칠 범위가 이 칸으로 줄어든다.
 
 ## 맡지 않는 일
 
@@ -24,7 +25,7 @@
   - KIS의 초당 호출 수는 호출자가 `max_calls_per_sec`로 넘긴다(`PRICES_MAX_CALLS_PER_SEC`, `FLOWS_MAX_CALLS_PER_SEC`).
   - core에 공통 제한이나 기본 정책을 새로 넣지 않는다. 넣으면 호출자마다 지켜 온 방식이 한꺼번에 바뀐다. 예외는 하나, 일부러 둔 PDF 잠금이다(아래 PDF). 호출자의 정책이 아니라 PyMuPDF가 여러 스레드 동시 사용을 지원하지 않는다는 도구의 제약이라 core에 둔다. AI 호출은 줄 세우지 않는다.
 - 칸 전용 설정 값. 각 칸의 `settings.py`가 core 도우미로 읽는다.
-- 준비 판정. 무엇이 없으면 어느 기능이 멈추는지는 각 기능과 명령이 정한다. core는 `NotReady`를 정의할 뿐 스스로 던지지 않는다.
+- 준비 판정. 무엇이 없으면 어느 기능이 멈추는지는 각 기능과 명령이 정한다. core는 `NotReady`를 정의할 뿐 스스로 던지지 않는다. 원격 보관소 설정이 틀리면 `pdfstore`는 `StorageConfigError`를 던지고, 그것을 무엇으로 바꿀지(웹 `NotReady`, `collect` 1, `tag`·`pdfs` 4)는 부르는 쪽이 정한다.
 - `telethon`(collector), `langgraph`(tagger).
 
 ## 늘 지켜야 할 것
@@ -130,6 +131,19 @@ PDF.
   - 대가: PDF 일이 한 줄로 선다(PDF 읽기는 AI 호출보다 훨씬 짧아 처리량은 거의 그대로다). PyMuPDF 호출 하나가 멈추면 그 프로세스의 뒤 PDF 호출이 모두 기다린다 — 분류기에서는 기다리는 시간도 행 시간 한도(`PER_ROW_DEADLINE_S`)에 들어가고, 웹앱에서는 검토 쪽 그림·분석이 서버를 다시 켤 때까지 기다린다.
   - PyMuPDF를 쓰는 새 함수도 이 잠금 안에서 열고 닫는다. 다른 칸에서 PyMuPDF를 직접 쓰지 않는다(`R9 외부 도구`도 막는다).
 
+원격 PDF 보관소(`pdfstore`).
+- **꺼져 있으면(기본) 아무것도 바뀌지 않는다.** `STORAGE_REMOTE`가 없거나 비었으면 `local_pdf`는 `resolve_in_storage(STORAGE_BASE_DIR, …)`와 같은 결과·같은 두 문구를 내고, `upload_pdf`는 아무것도 하지 않으며, boto3를 불러오지도 않는다(테스트가 둘을 나란히 비교한다).
+- **켜져 있으면(`STORAGE_REMOTE=s3`, 대소문자 무관) 보관소가 원본이고 저장 폴더는 캐시다.** DB의 `file_path`는 그대로이고 객체 키는 `<접두사><이름>`이다. 이름은 가두기 검사를 통과한 경로의 "저장 폴더 아래 경로"를 `/`로 쓴 것(`object_name`)이고, 적힌 그대로의 경로에서 만든다 — 디스크에서 찾은 대소문자나 바로 가기를 따라가지 않아, 파일이 있는 PC와 없는 PC에서 같은 행이 같은 키가 된다. **유니코드 정규화를 하지 않는다**(자모가 풀린(NFD) 한글 이름이 실제로 있다).
+- 설정(부를 때마다 읽는다): `STORAGE_S3_ENDPOINT`·`STORAGE_S3_BUCKET`·`STORAGE_S3_ACCESS_KEY_ID`·`STORAGE_S3_SECRET_ACCESS_KEY`는 켜져 있으면 필수, `STORAGE_S3_REGION`은 비면 `auto`, `STORAGE_S3_PREFIX`는 비면 `pdf/`이고 앞뒤 `/`를 정리해 "폴더/" 하나로 맞춘다(`/`만 있거나 빈 칸·`.`·`..`·역슬래시가 든 접두사는 오류). 주소는 `https://호스트[:포트]`만, `http://`는 `127.0.0.1`·`localhost`(예행연습용 로컬 보관소)만 받는다. 버킷 이름은 소문자·숫자·하이픈·점 3~63자. 무엇이든 틀리면 `StorageConfigError`이고, 문장은 변수 이름만 말하고 값은 되풀이하지 않는다. 설정이 틀리면 캐시에 있는 파일도 내주지 않는다(조용히 로컬로 떨어지지 않게).
+- `local_pdf(relative)`: 설정 확인 → 가두기(`PDF를 찾을 수 없습니다.`) → 저장 폴더에 파일이 있으면 그 경로(다시 확인하지 않는다) → 같은 이름의 폴더면 보관소에 묻지 않고 `로컬 PDF 파일이 없습니다. …` → 꺼져 있으면 같은 문구 → 켜져 있으면 내려받는다. 보관소에도 없으면(`NoSuchKey`) 같은 `FILE_MISSING`, 버킷이 없거나(`NoSuchBucket`) 권한·접속·시간 초과 등 그 밖의 실패는 `StorageUnavailable`이다. 막는(blocking) 함수다 — 이벤트 루프에서 부르지 말고 스레드에서 부른다.
+- 내려받기: 파일마다 프로세스 안 잠금 하나(같은 파일을 동시에 찾으면 한 번만 받고, 기다린 쪽은 잠금을 얻은 뒤 파일이 생겼는지 다시 본다. 다른 파일끼리는 기다리지 않는다). 같은 폴더의 짧은 임시 이름 `~<16진수 12자>.part`에 1MiB 조각으로 받으며 md5를 계산하고, 받은 크기가 `ContentLength`와 같고 한 번의 PUT으로 올린 객체(ETag에 `-`가 없음)면 md5가 ETag와 같아야 `os.replace`한다. 어떤 실패에도 임시 파일을 지운다. 윈도우에서 `os.replace`가 `PermissionError`를 내면 대상이 이미 있고 크기가 같을 때만 그 파일을 돌려준다. 캐시 폴더가 없으면 만든다. PyMuPDF 잠금 밖에서 받는다.
+- 올리기(`put_file`, `upload_pdf`): 저수준 `put_object` **한 번**만 쓴다(`upload_file`·멀티파트는 쓰지 않는다 — ETag가 md5가 아니게 된다). 파일 핸들을 넘기고(통째로 메모리에 읽지 않는다) `ContentLength`와 `ContentMD5`(md5 원시 16바이트의 base64 — 16진 문자열의 base64가 아니다)를 붙인다. 보관소는 내용이 다르면 거절하고(`BadDigest`), 돌려준 ETag가 md5와 다르면 `StorageUnavailable`이다.
+- 목록(`remote_listing`): `get_paginator("list_objects_v2")`로 접두사 아래 전부를 쪽 넘김으로 읽어 `{이름(접두사를 뗀 키): (크기, ETag)}`를 돌려준다. **`EncodingType`을 직접 넘기지 않는다** — botocore가 스스로 `encoding-type=url`을 붙이고 받은 키를 풀어 주는데, 직접 넘기면 풀지 않아 `%2B` 같은 글자가 그대로 남는다. 접두사와 같은 키(폴더 표시)는 뺀다. ETag는 따옴표를 벗기고 소문자로 맞춘다. `etag_matches`는 `-`가 든 ETag(멀티파트)를 늘 "다름"으로 본다.
+- 클라이언트(`_build_client`, 설정마다 프로세스에 하나): `signature_version="s3v4"`, 경로 방식 주소(`<엔드포인트>/<버킷>/<키>`), `request_checksum_calculation`·`response_checksum_validation`을 `"when_required"`(botocore 1.36부터 PUT마다 CRC32를 붙이고 받을 때 검증하는 것이 기본인데, S3 호환 보관소마다 지원이 달라서 끈다 — 무결성은 위의 Content-MD5와 md5 = ETag 확인이 맡는다), 접속 10초·읽기 60초, 재시도 `standard` 5회(처음 포함 6번), 연결 풀 `MAX_POOL_CONNECTIONS`(40, `pdfs push`의 최대 동시 수보다 크게), 환경 변수·설정 파일의 엔드포인트 무시. 지역은 R2의 `auto`.
+- 비밀 값: `StorageUnavailable`의 문장은 "무슨 요청이 실패했는지 + 예외 종류·오류 코드·HTTP 상태"만 담고, 접근 키·비밀 키·엔드포인트(계정 번호가 든 호스트)는 `***`로 가린다. 원래 boto 예외는 붙이지 않고(`from None`) 올린다 — 웹의 일반 오류 로그에 traceback으로 엔드포인트가 찍히지 않게. `RemoteSettings`의 `repr`에도 키와 엔드포인트가 없다. `boto3`·`botocore`·`urllib3`·`s3transfer` 로거는 클라이언트를 만들 때 WARNING으로 맞춘다(`-v`여도 머리글·주소가 찍히는 DEBUG 줄이 나오지 않게).
+- boto3는 `_build_client` 안에서만 import한다. 명령 없는 실행과 보관소를 쓰지 않는 명령은 boto3·botocore를 불러오지 않는다(`tests/test_cli.py`가 본다). boto3가 설치되어 있지 않으면 `StorageConfigError`(설치 안내 문장)다. `core.pdf`(PyMuPDF)도 함수 안에서 불러와, `collect`가 설정을 확인할 때 PyMuPDF를 올리지 않는다.
+- 캐시는 지우지 않고 계속 자란다(지금은 PC 디스크로 충분).
+
 ## 이 칸의 방식
 
 - 설정 값 추가: 두 칸 이상이 읽는 값만 `settings.py`에 함수로 둔다. 한 칸만 쓰는 값은 그 칸의 `settings.py`에서 core 도우미로 읽는다. 어느 쪽이든 import 때가 아니라 부를 때 읽는 함수로 만든다. 부르는 쪽은 먼저 `load_env()`를 부른다(명령은 시작할 때, 웹 기능은 준비할 때마다, 분석은 모델 키를 확인할 때마다).
@@ -137,12 +151,12 @@ PDF.
 - DB 연결 함수는 모듈 속성으로 부른다. `from research_desk.core import db` 다음 `db.supabase_client(...)`, `db.SupabaseSQL.from_env(...)`처럼 쓴다. 테스트 안전망이 `core.db.supabase_client`·`core.db.create_pool`·`SupabaseSQL.from_env`를 거절하는 가짜로 바꿔 두는데, 모듈 맨 위에서 `from research_desk.core.db import supabase_client`처럼 함수를 복사해 두면 안전망을 빠져나가 진짜 연결을 시도한다. `load_env`는 스위치 방식이라 이름으로 가져가도 된다.
 - AI 기능 추가: 공급자별 차이는 `LLMClient` 안에서 모델 이름으로 가른다. 호출자마다 다른 값(`timeout`, `max_retries`, `effort`, `temperature`, `constrained`)은 인자로 받아, 각 호출자가 지금 방식을 그대로 유지하게 한다. SDK 클라이언트는 공급자마다 처음 쓸 때 하나 만들어 재사용하고, 쓰는 쪽이 `async with`나 `close()`로 닫는다.
 - 새 외부 설비(DB 드라이버, AI SDK, PDF 라이브러리)는 이 칸에 두고, 구조 검사의 외부 도구 표(`research_desk/tests/architecture_rules.py`의 `EXTERNAL_TOOL_AREAS`)에 넣어 다른 칸에서 못 쓰게 한다.
-- core는 모든 명령이 시작할 때 import된다(입구 → `tag` 등록 모듈 → `core.db`·`core.llm`). 무겁거나 없어도 되는 패키지(`langsmith.wrappers`, `pymongo`, KIS용 `httpx`)는 쓰는 함수 안에서 import한다.
+- core는 모든 명령이 시작할 때 import된다(입구 → `tag` 등록 모듈 → `core.db`·`core.llm`). 무겁거나 없어도 되는 패키지(`langsmith.wrappers`, `pymongo`, KIS용 `httpx`, 원격 보관소용 `boto3`)는 쓰는 함수 안에서 import한다.
 - `core/__init__.py`는 아무것도 다시 내보내지 않는다. 모듈을 직접 import한다(`from research_desk.core import settings`).
 
 ## 테스트
 
-- 네트워크·실제 DB·실제 `.env` 없이 돈다.
+- 네트워크·실제 DB·실제 버킷·실제 `.env` 없이 돈다.
   - AI: `LLMClient`의 `_anthropic`·`_openai`에 MagicMock·AsyncMock을 꽂고 보낸 요청 모양을 확인한다. Codex는 `llm._run_codex`·`llm._codex_bin`을 바꾼다. 진짜 서브프로세스는 `sys.executable -c <스크립트>`로만 띄워 stdin 전달, 출력 디코딩, 취소 때의 트리 종료를 본다.
   - DB: `db.asyncpg.create_pool`을 AsyncMock으로 바꾸고, 연결과 레코드는 가짜(`FakePool`, `FakeConn`, dict가 아닌 Mapping인 `FakeRecord`)를 쓴다. 트랜잭션은 한 연결에서 돌고 커밋되는지, 블록이 예외·문장 실패·취소로 끝나면 되돌리고 예외를 올리는지, `fetch`/`execute`가 여전히 따로 연결을 빌리는지 본다.
   - PDF: `tmp_path`에 pymupdf로 만든다. 한글은 내장 `korea` 글꼴로 넣어야 글자 추출이 된다. 잠금은 가짜 `pymupdf`(`fake_pymupdf`)로 여러 스레드에서 동시에 불러, PyMuPDF 안에서 두 호출이 겹치지 않는지(실패하는 호출도 포함), 실패한 호출이 다음 호출을 막지 않는지 본다. MuPDF의 stdout 출력이 꺼져 있는지도 본다.
@@ -150,6 +164,7 @@ PDF.
   - KIS: httpx `MockTransport`가 KIS 서버 노릇을 하고, 기본 주소는 `.invalid`(절대 풀리지 않는 이름)라 요청이 PC 밖으로 나가지 못한다. 기다림은 가짜 시계·가짜 `sleep`으로 재서 실제로 자지 않는다. 토큰 1회, 토큰 파일(쓰기·읽기·쓸 수 없는 파일·거절된 토큰 한 번 교체), 나눠 받기, 투자자매매동향의 요청 값과 행 모양, 재시도 횟수와 간격, 토큰 실패 기억, 오류 문장에 키·토큰 없음을 본다.
   - MongoDB: `pymongo.MongoClient`를 가짜로 바꾼다(서버 없음). 새 프로세스로 `core.mongo` import가 pymongo·bson을 불러오지 않는지도 본다.
   - 임베딩: OpenAI 클라이언트의 `embeddings.create`를 가짜로 바꿔 요청 모양(모델·차원·순서)과 순서 맞추기, 비 OpenAI 모델 거절을 본다.
+  - 원격 보관소: 공통 준비(`research_desk/conftest.py`)가 테스트마다 `STORAGE_REMOTE`·`STORAGE_S3_*`를 지우고 `pdfstore._build_client`를 "진짜 클라이언트 금지"로 바꿔 둔다. 테스트는 `tests/fake_s3.py`의 메모리 속 가짜(`FakeS3` — `pdfstore`가 부르는 호출만 있다: `put_object`, `get_object`, `get_paginator("list_objects_v2")`. 쪽마다 `MaxKeys`보다 적은 키를 `IsTruncated`와 함께 돌려주고, ETag는 큰따옴표에 싸고, 그 밖의 인자(`EncodingType` 포함)는 실패)를 꽂는다. "선 위" 테스트는 진짜 boto3 클라이언트를 만들되 botocore의 `before-send` 처리기가 대신 답해, 네트워크 없이 실제 요청 주소·머리글(`Content-MD5`만 있고 `x-amz-checksum-*` 없음)과 실제 목록 키 풀기를 본다. 고정한 것: 꺼짐 = `resolve_in_storage`, `+`·`%`·`&`·`#`·공백·전각 괄호·NFD 한글 이름의 올리기 → 목록 → 내려받기, `ContentMD5` = 원시 md5의 base64, 멀티파트 ETag는 "다름", 같은 파일 동시 요청은 한 번만 받기, 짧은·중간에 끊긴·md5가 다른 내려받기는 임시 파일도 캐시 파일도 남기지 않음, `os.replace`의 `PermissionError`, 오류 문장·로그에 키와 엔드포인트 없음.
 - 설정 테스트는 `RD_CORE_*`처럼 다른 테스트와 겹치지 않는 변수 이름과 `monkeypatch.setenv`·`delenv`를 쓴다. `.env` 동작은 `env_file` fixture로만 시험한다.
 - `test_env_file_fixture_loads_variables`와 바로 뒤의 `test_env_file_fixture_cleans_up_after_the_test`는 파일 순서에 기대는 짝이다. 뒤 테스트가 앞 테스트가 넣은 변수가 지워졌는지 본다. 떼어 놓거나 순서를 바꾸지 않는다.
 - `settings.py`에 환경을 읽는 함수를 새로 만들면 `test_settings.py`의 `_ENV_READS`에 이름을 더한다. 빠지면 import 시점 읽기 검사가 그 함수를 보지 못한다.

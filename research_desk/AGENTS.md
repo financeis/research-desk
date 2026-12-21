@@ -12,7 +12,7 @@
 - 명령의 실제 동작. `collect`는 `research_desk.collector`, `tag`는 `research_desk.tagger`, `web`은 `research_desk.web`, `prices`는 `research_desk.features.prices`, `peers`는 `research_desk.features.peers`, `flows`는 `research_desk.features.flows`가 맡는다. `cli.py`에는 창구 import 한 줄과 등록 한 줄만 더한다.
 - 웹 기능 등록 목록은 `web/app.py`의 `FEATURES`다. 설정 읽는 방식은 `core.settings`, 종목표 지문과 버전 정보 파일 규칙은 `domain.stocks`가 정한다. 입구는 부르기만 한다.
 - DB 표(`reports`, `failed_attempts`, `report_summaries`, 주가·유사 기업 표). 입구는 어느 표의 주인도 아니어서, `cli.py`에 `.table('…')`나 `FROM`/`UPDATE`/`INTO`/`JOIN <표>` 문자열을 두면 `R11 표 주인`으로 잡힌다.
-- 외부 도구. 입구도 예외가 아니다. `supabase`·`asyncpg`·`openai`·`anthropic`·`dotenv`·`fitz`·`pymupdf`·`pymongo`·`bson`·`httpx`는 `core`, `telethon`은 `collector`, `langgraph`는 `tagger` 안에서만 import한다.
+- 외부 도구. 입구도 예외가 아니다. `supabase`·`asyncpg`·`openai`·`anthropic`·`dotenv`·`fitz`·`pymupdf`·`pymongo`·`bson`·`httpx`·`boto3`·`botocore`는 `core`, `telethon`은 `collector`, `langgraph`는 `tagger` 안에서만 import한다.
 - 기능의 하위 모듈. 입구도 기능은 공개 창구(`research_desk.features.<기능>` 자체나 그 `__init__.py`가 직접 묶은 이름)로만 쓴다. `research_desk.features.<기능>.<하위 모듈>`을 직접 import하지 않는다.
 - 패키지 뿌리 파일(`research_desk/__init__.py`, `features/__init__.py`)은 research_desk 모듈을 하나도 import하지 않는다. 여러 칸을 묶는 곳은 `cli.py`·`__main__.py`뿐이고, 테스트가 아닌 다른 파일은 `cli`·`__main__`을 import하지 않는다.
 
@@ -57,7 +57,7 @@
   - `R6 순환 금지`: 기능 사이의 import(테스트 제외)가 돌고 돌면 안 된다.
   - `R7 web`: web은 core·domain·자기 칸·기능의 공개 창구만 import한다.
   - `R8 입구`: 여러 칸을 묶는 것은 입구뿐이다(하위 모듈까지 가능하지만 기능은 공개 창구로만). 다른 파일은 입구를 import하지 않고, 패키지 뿌리 파일은 research_desk 모듈을 import하지 않는다.
-  - `R9 외부 도구`: `supabase`·`asyncpg`·`openai`·`anthropic`·`dotenv`·`fitz`·`pymupdf`·`pymongo`·`bson`·`httpx`는 core, `telethon`은 collector, `langgraph`는 tagger에서만 import한다.
+  - `R9 외부 도구`: `supabase`·`asyncpg`·`openai`·`anthropic`·`dotenv`·`fitz`·`pymupdf`·`pymongo`·`bson`·`httpx`·`boto3`·`botocore`는 core, `telethon`은 collector, `langgraph`는 tagger에서만 import한다.
   - `R10 옛 코드`: `langgraph_tagger`와 예전 루트 모듈(최상위 이름 `collector`·`config`·`storage`·`telegram_client`·`main`)을 import하지 않는다. 테스트에도 적용한다.
   - `R11 표 주인`: `.table('<표>')` 호출(supabase-py 별칭 `.from_('<표>')` 포함)과, docstring이 아닌 문자열 속 `FROM`/`UPDATE`/`INTO`/`JOIN <표>`(대소문자 무시, 앞에 `public.`이나 큰따옴표가 붙어도)는 주인 칸에만 둔다. `reports` → collector·tagger·`features/review`·`features/reports`, `failed_attempts` → collector, `report_summaries` → `features/analysis`, `stock_price_snapshot`·`price_update_runs`·`stock_price_daily` → `features/prices`, `company_profiles`·`company_segments`·`company_embeddings`·`segment_embeddings`·`peer_builds` → `features/peers`, `investor_flow_daily`·`investor_flow_runs`·`investor_flow_days`·`investor_flow_stocks` → `features/flows`. `.rpc(…)`(DB 함수 호출)은 검사하지 않는다.
   - `구문 오류`: 파이썬으로 읽히지 않는 파일은 검사할 수 없어 실패로 친다.

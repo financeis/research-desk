@@ -7,6 +7,11 @@
   ``.env`` (empty at first) that ``load_env()`` reads; write lines to it, then
   call the code under test. Variables loaded during the test are removed
   afterwards.
+- No test reaches a real PDF bucket: the remote store settings
+  (``STORAGE_REMOTE``, ``STORAGE_S3_*``) are removed from the environment for
+  each test, and making a real S3 client fails. A test of the remote store
+  puts the in-memory client of ``core/tests/fake_s3.py`` in place of
+  ``core.pdfstore._build_client``.
 """
 from __future__ import annotations
 
@@ -14,13 +19,27 @@ import os
 
 import pytest
 
-from research_desk.core import settings
+from research_desk.core import pdfstore, settings
 
 
 @pytest.fixture(autouse=True)
 def _env_file_off(monkeypatch):
     monkeypatch.setattr(settings, "ENV_FILE_ENABLED", False)
     monkeypatch.setattr(settings, "ENV_FILE_PATH", None)
+
+
+def _no_real_s3_client(remote):
+    raise AssertionError("a test tried to make a real S3 client; use core/tests/fake_s3.py")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_pdf_bucket(monkeypatch):
+    for name in pdfstore.SETTING_NAMES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(pdfstore, "_build_client", _no_real_s3_client)
+    pdfstore.reset_clients()
+    yield
+    pdfstore.reset_clients()
 
 
 @pytest.fixture
