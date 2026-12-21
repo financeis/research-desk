@@ -10,10 +10,11 @@ to the browser with every column but ``file_path``, plus ``pdf_url`` (``/api/rev
 ``file_hash`` column, which does not exist, so only file_path was ever left out.
 
 The PDF, the preview and the pages. The row is read by id, whatever its status; its file must be a
-``.pdf`` inside the storage folder (``core.pdfstore.local_pdf`` after ``load_env()``: the rule of
+``.pdf`` inside the storage folder (``core.pdfstore.local_pdf``: the rule of
 ``core.pdf.resolve_in_storage`` under ``STORAGE_BASE_DIR``, the same 404 texts as the report PDF;
-with the remote PDF store on, a file not here yet is downloaded first). A wrong remote store
-setting is ``NotReady("검토", "PDF 보관소 설정(STORAGE_REMOTE, STORAGE_S3_*)이 올바르지 않습니다")``
+with the remote PDF store on, a file not here yet is downloaded first). ``.env`` is not read again
+for it, except once when the store settings look wrong (then the PDF is tried once more). A remote
+store setting still wrong after that is ``NotReady("검토", "PDF 보관소 설정(STORAGE_REMOTE, STORAGE_S3_*)이 올바르지 않습니다")``
 (the cause in the local log); a store that cannot be reached is the web app's general 503. The preview counts the pages and offers at most the first
 3; a page image is a 120 dpi PNG of page 1–3 (``core.pdf.render_page_png``). A page outside 1–3 is
 refused before anything is read.
@@ -143,9 +144,8 @@ class ReviewService:
         """``GET /api/review/{rid}/pdf``: the row's PDF inside the storage folder (from the
         remote PDF store first when it is on and the file is not here yet)."""
         row = self.row(rid)
-        settings.load_env()
         try:
-            return pdfstore.local_pdf(row['file_path'])
+            return _local_pdf(row['file_path'])
         except pdfstore.StorageConfigError as exc:
             logger.warning("PDF store settings: %s", exc)
             raise settings.NotReady(AREA, PDF_STORE_NOT_CONFIGURED) from None
@@ -211,6 +211,17 @@ class ReviewService:
             result = {'report_id': saved['id']}
         coverage.invalidate()
         return result
+
+
+def _local_pdf(file_path: str) -> Path:
+    """``core.pdfstore.local_pdf``. ``.env`` is not read on every request: only when the store
+    settings look wrong (``StorageConfigError``) is it read once more — values added since the
+    start fill the gaps, existing ones win — and the PDF tried once again."""
+    try:
+        return pdfstore.local_pdf(file_path)
+    except pdfstore.StorageConfigError:
+        settings.load_env()
+        return pdfstore.local_pdf(file_path)
 
 
 def connect() -> ReviewStore:

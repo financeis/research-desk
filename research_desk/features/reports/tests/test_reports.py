@@ -1184,3 +1184,47 @@ def test_a_pdf_store_that_cannot_be_reached_raises_without_secrets(service, db, 
         service.pdf_path(7)
     assert not [secret for secret in REMOTE_SECRETS if secret in str(exc.value)]
     assert not (storage / '2026' / '7.pdf').exists()
+
+
+@pytest.fixture
+def env_reads(monkeypatch):
+    """``core.settings.load_env`` counted where this feature calls it; ``fix`` runs on each read
+    (as if ``.env`` had gained the missing values)."""
+    state = SimpleNamespace(count=0, fix=None)
+
+    def load_env(path=None):
+        state.count += 1
+        if state.fix is not None:
+            state.fix()
+        return None
+
+    monkeypatch.setattr(service_module.settings, 'load_env', load_env)
+    return state
+
+
+def test_a_local_pdf_request_does_not_read_env_again(client, db, storage, env_reads):
+    write_pdf(storage, '2026/7.pdf')
+    db.tables['reports'] = [tagged(7)]
+    assert client.get('/api/reports/7/pdf').status_code == 200    # prepares the DB: one read
+    env_reads.count = 0
+    for _ in range(3):
+        assert client.get('/api/reports/7/pdf').status_code == 200
+    assert env_reads.count == 0
+
+
+def test_a_wrong_store_setting_reads_env_once_more_then_tries_again(client, db, storage, env_reads,
+                                                                   monkeypatch):
+    from research_desk.core.tests.fake_s3 import remote_store
+    write_pdf(storage, '2026/7.pdf')
+    db.tables['reports'] = [tagged(7)]
+    assert client.get('/api/reports/7/pdf').status_code == 200
+    bucket = remote_store(monkeypatch, STORAGE_S3_BUCKET=None)       # on, but no bucket yet
+    env_reads.count = 0
+    env_reads.fix = lambda: monkeypatch.setenv('STORAGE_S3_BUCKET', 'research-pdfs')
+    assert client.get('/api/reports/7/pdf').content == b'%PDF-1.4 test'
+    assert env_reads.count == 1 and bucket.calls == []               # cached: no download
+    env_reads.count = 0
+    env_reads.fix = None
+    monkeypatch.setenv('STORAGE_REMOTE', 'r2')                       # still wrong after the read
+    assert client.get('/api/reports/7/pdf').json() == PDF_STORE_NOT_READY
+    assert env_reads.count == 1

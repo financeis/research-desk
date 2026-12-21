@@ -54,7 +54,7 @@
 ## 이 칸의 방식
 
 - `service.py`의 `ReviewService`가 대기열·PDF·처리·되돌리기와 준비를 맡는다. 되돌리기 기록과 잠금이 서비스 객체에 있으므로 모든 요청이 `get_service()`의 프로세스 전역 서비스 하나를 쓴다. 웹 서버를 여러 프로세스로 띄우면 다른 프로세스에서는 토큰이 없는 것이 된다.
-- 준비: 처음 DB를 쓸 때 `settings.load_env()` → `SUPABASE_URL`·`SUPABASE_SERVICE_KEY` → `core.db.supabase_client`. 성공하면 클라이언트 하나를 계속 쓰고, 실패하면 다음 호출에서 다시 준비한다. PDF 주소는 요청마다 `settings.load_env()` 뒤 `core.pdfstore.local_pdf`를 부르고, 그 함수가 PDF 폴더와 원격 보관소 설정을 그때 읽는다.
+- 준비: 처음 DB를 쓸 때 `settings.load_env()` → `SUPABASE_URL`·`SUPABASE_SERVICE_KEY` → `core.db.supabase_client`. 성공하면 클라이언트 하나를 계속 쓰고, 실패하면 다음 호출에서 다시 준비한다. PDF 주소는 요청마다 `core.pdfstore.local_pdf`를 부르고, 그 함수가 PDF 폴더와 원격 보관소 설정을 그때(프로세스 환경에서) 읽는다. `.env`는 요청마다 다시 읽지 않는다 — 보관소 설정이 틀려 보일 때(`StorageConfigError`)만 `settings.load_env()`로 한 번 더 읽고(그 뒤 `.env`에 더한 값이 빈자리를 채운다, 있던 값이 이긴다) PDF를 한 번 더 찾는다. 그래도 틀리면 503.
 - `store.py`의 `ReviewStore`는 Supabase REST로 네 가지만 한다: 대기 수, 다음 대기 행, id로 한 행, `update_if(rid, values, expected)`. `update_if`는 `id`로 고른 뒤 `expected`의 열을 주어진 순서대로 `eq`(None이면 `is_('null')`)로 걸고, 쓴 행을 돌려받는다(supabase-py 기본 `return=representation`). 빈 목록이면 행이 바뀌었거나 없어서 아무것도 쓰지 않은 것이다.
 - `rules.py`는 DB 없이 쓸 값만 만든다(제외는 `oos_row_shape`, 재분류는 `pending_reset_shape`를 부른다). 호출마다 새 목록을 돌려줘 호출끼리 목록을 나눠 갖지 않는다.
 - 핸들러는 `def`로 둔다. 서비스가 동기 DB 호출과 `threading.Lock`을 쓰므로 FastAPI 스레드에서 돌아야 한다.

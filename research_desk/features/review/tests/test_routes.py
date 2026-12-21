@@ -575,3 +575,46 @@ def test_a_wrong_pdf_store_setting_makes_the_pdf_addresses_not_ready(client, db,
     monkeypatch.setenv('STORAGE_REMOTE', 's3')     # on, but no endpoint, bucket or keys
     for address in PREVIEW_ADDRESSES:
         assert answer(client.get(address)) == (503, PDF_STORE_NOT_READY)
+
+
+@pytest.fixture
+def env_reads(monkeypatch):
+    """``core.settings.load_env`` counted where this feature calls it; ``fix`` runs on each read."""
+    from types import SimpleNamespace
+    state = SimpleNamespace(count=0, fix=None)
+
+    def load_env(path=None):
+        state.count += 1
+        if state.fix is not None:
+            state.fix()
+        return None
+
+    monkeypatch.setattr(service_module.settings, 'load_env', load_env)
+    return state
+
+
+def test_local_pdf_requests_do_not_read_env_again(client, db, storage, env_reads):
+    make_pdf(storage / '2026' / '1.pdf')
+    db.rows = [waiting(1)]
+    assert client.get('/api/review/1/pdf').status_code == 200        # prepares the DB: one read
+    env_reads.count = 0
+    for address in PREVIEW_ADDRESSES:
+        assert client.get(address).status_code == 200
+    assert env_reads.count == 0
+
+
+def test_a_wrong_store_setting_reads_env_once_more_then_tries_again(client, db, storage, env_reads,
+                                                                   monkeypatch):
+    make_pdf(storage / '2026' / '1.pdf')
+    db.rows = [waiting(1)]
+    assert client.get('/api/review/1/pdf').status_code == 200
+    monkeypatch.setenv('STORAGE_REMOTE', 'on')
+    env_reads.count = 0
+    env_reads.fix = lambda: monkeypatch.setenv('STORAGE_REMOTE', '')
+    assert client.get('/api/review/1/pdf').status_code == 200
+    assert env_reads.count == 1
+    env_reads.count = 0
+    env_reads.fix = None
+    monkeypatch.setenv('STORAGE_REMOTE', 'on')
+    assert answer(client.get('/api/review/1/pdf')) == (503, PDF_STORE_NOT_READY)
+    assert env_reads.count == 1

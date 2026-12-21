@@ -27,9 +27,10 @@ reads the row the same way, then ``analysis.delete_summary`` (409 while the repo
 slot, no model key, any report type) and answers the public report with no summary. Summaries
 come from ``analysis.summaries_for`` (active version, 100 ids per query).
 
-The PDF: ``core.pdfstore.local_pdf`` after ``load_env()`` — a ``.pdf`` inside the storage folder,
-downloaded first from the remote PDF store when that is on and the file is not here yet; the 404
-texts are the old ones. A wrong remote store setting is
+The PDF: ``core.pdfstore.local_pdf`` — a ``.pdf`` inside the storage folder, downloaded first from
+the remote PDF store when that is on and the file is not here yet; the 404 texts are the old ones.
+``.env`` is not read again for it, except once when the store settings look wrong (then the PDF is
+tried once more). A remote store setting still wrong after that is
 ``NotReady("리포트", "PDF 보관소 설정(STORAGE_REMOTE, STORAGE_S3_*)이 올바르지 않습니다")`` (the
 cause in the local log); a store that cannot be reached is the web app's general 503.
 
@@ -186,9 +187,8 @@ class ReportsService:
         """``GET /api/reports/{rid}/pdf``: the in-scope report's PDF inside the storage folder
         (from the remote PDF store first when it is on and the file is not here yet)."""
         row = self.report_row(rid)
-        settings.load_env()
         try:
-            return pdfstore.local_pdf(row['file_path'])
+            return _local_pdf(row['file_path'])
         except pdfstore.StorageConfigError as exc:
             logger.warning("PDF store settings: %s", exc)
             raise settings.NotReady(AREA, PDF_STORE_NOT_CONFIGURED) from None
@@ -209,6 +209,17 @@ class ReportsService:
         row = await asyncio.to_thread(self.report_row, rid)
         await analysis.delete_summary(rid)
         return public_report(row, None)
+
+
+def _local_pdf(file_path: str) -> Path:
+    """``core.pdfstore.local_pdf``. ``.env`` is not read on every request: only when the store
+    settings look wrong (``StorageConfigError``) is it read once more — values added since the
+    start fill the gaps, existing ones win — and the PDF tried once again."""
+    try:
+        return pdfstore.local_pdf(file_path)
+    except pdfstore.StorageConfigError:
+        settings.load_env()
+        return pdfstore.local_pdf(file_path)
 
 
 def connect() -> ReportStore:
