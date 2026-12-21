@@ -146,6 +146,8 @@
 
 웹앱만 컨테이너로 돌릴 수 있다. 수집(`collect`)·분류(`tag`)·매일 주가·수급 갱신·유사도 계산은 지금처럼 PC에서 돈다 — 컨테이너는 같은 DB와 원격 PDF 보관소를 읽고 쓰는 "창구"일 뿐이다. 파일은 저장소 맨 위의 `Dockerfile`(화면 빌드 + 파이썬, 관리자 권한 없는 사용자 `desk`로 실행), `compose.yaml`(실행 설정), `.dockerignore`(키·세션·PDF·백업이 이미지에 들어가지 않게 막는 목록).
 
+Docker Engine 25.0 이상이 필요하다. 이미지의 상태 확인(`HEALTHCHECK`)이 쓰는 `--start-interval`(켜진 직후 2초마다 확인)은 Docker 설명서에 25.0 이상에서만 된다고 적혀 있다. 상태 확인은 컨테이너 자기 주소(`127.0.0.1`)를 프록시를 거치지 않고 묻는다 — 회사 망 때문에 `.env`에 `HTTP_PROXY`·`HTTPS_PROXY`를 넣어도 `healthy`가 된다.
+
 이미지의 파이썬 패키지는 `constraints.txt`의 고정 버전으로 깔린다(`pip install -r requirements-workspace.txt -c constraints.txt`) — PC에서 테스트를 통과한 버전과 같다. 그 파일을 바꾸면(아래 "고정 버전 파일(constraints.txt) 새로 만들기") 이미지도 다시 만든다.
 
 컨테이너용 `.env`에 꼭 있어야 하는 것:

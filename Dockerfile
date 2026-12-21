@@ -51,7 +51,10 @@ USER desk
 EXPOSE 8520
 
 # GET /api/health is the one address open without a login. Exit 0 = healthy, 1 = unhealthy.
+# It asks the container's own address directly, never through a proxy the .env may set, and a
+# blank WEB_PORT is the default port (as for the web command). --start-interval needs Docker
+# Engine 25.0 or later. research_desk/tests/test_dockerfile.py runs this exact line.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --start-interval=2s --retries=3 \
-  CMD ["python", "-c", "import os, sys, urllib.request; port = os.environ.get('WEB_PORT') or '8520'; answer = urllib.request.urlopen(f'http://127.0.0.1:{port}/api/health', timeout=4); sys.exit(0 if answer.status == 200 else 1)"]
+  CMD ["python", "-c", "import os, sys, urllib.request; port = (os.environ.get('WEB_PORT') or '').strip() or '8520'; answer = urllib.request.build_opener(urllib.request.ProxyHandler({})).open(f'http://127.0.0.1:{port}/api/health', timeout=4); sys.exit(0 if answer.status == 200 else 1)"]
 
 CMD ["python", "-m", "research_desk", "web"]
