@@ -279,18 +279,16 @@ def _required_remote() -> RemoteSettings:
 def _locate(relative: StrPath) -> tuple[Path, str]:
     """(the resolved local path, the object name) of ``relative`` under ``STORAGE_BASE_DIR``.
 
-    The confinement is ``resolve_in_storage``'s: outside the folder or not ``.pdf`` →
-    PDFNotFound(NOT_IN_STORAGE). The name is the path under the folder in ``/`` form, taken from
-    the path as written (no symlink or on-disk letter case), so the same row gives the same key on
-    every PC whether or not the file is there yet.
+    The confinement is ``core.pdf.confined`` (``resolve_in_storage``'s): outside the folder, not
+    ``.pdf`` or a ``:`` in a relative path → PDFNotFound(NOT_IN_STORAGE). The name is the path
+    under the folder in ``/`` form, taken from the path as written (no symlink or on-disk letter
+    case), so the same row gives the same key on every PC whether or not the file is there yet.
     """
     from research_desk.core import pdf
 
     relative = _relative_text(relative)
-    root = _resolved(settings.storage_base_dir())
-    path = _resolved(root / relative)
-    if not path.is_relative_to(root) or path.suffix.lower() != ".pdf":
-        raise pdf.PDFNotFound(pdf.NOT_IN_STORAGE)
+    root = pdf.resolved(settings.storage_base_dir())
+    path = pdf.confined(root, relative)
     written = Path(os.path.abspath(root / relative))
     inside = written if written.is_relative_to(root) and written != root else path
     return path, inside.relative_to(root).as_posix()
@@ -301,25 +299,6 @@ def _relative_text(relative: StrPath) -> str:
     separator and Linux as part of a name, so without this the same ``file_path`` would name two
     different objects on the two systems."""
     return os.fspath(relative).replace("\\", "/")
-
-
-_LONG_PREFIX = "\\\\?\\"
-_LONG_UNC_PREFIX = "\\\\?\\UNC\\"
-
-
-def _resolved(path: Path) -> Path:
-    """``path.resolve()`` without the long-path prefix (``\\\\?\\``) that Windows' ``realpath``
-    leaves on when a folder on the way is created while it resolves — another thread downloading
-    into the same new month folder. With it, a file inside the storage folder looked outside it
-    (NOT_IN_STORAGE) and the tagger called a healthy report unreadable. A path given with the
-    prefix keeps it, as ``realpath`` does."""
-    resolved = path.resolve()
-    text = str(resolved)
-    if not text.startswith(_LONG_PREFIX) or str(path).startswith(_LONG_PREFIX):
-        return resolved
-    if text.startswith(_LONG_UNC_PREFIX):
-        return Path("\\\\" + text[len(_LONG_UNC_PREFIX):])
-    return Path(text[len(_LONG_PREFIX):])
 
 
 def object_name(relative: StrPath) -> str:

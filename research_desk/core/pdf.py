@@ -70,17 +70,58 @@ class PageNotFound(LookupError):
     """The page number is not in the document."""
 
 
+_LONG_PREFIX = "\\\\?\\"
+_LONG_UNC_PREFIX = "\\\\?\\UNC\\"
+
+
+def resolved(path: StrPath) -> Path:
+    """``Path(path).resolve()`` without the long-path prefix (``\\\\?\\``) that Windows' ``realpath``
+    leaves on when a folder on the way is created while it resolves — another thread downloading
+    into the same new month folder. With it, a file inside the storage folder looked outside it
+    (NOT_IN_STORAGE) and the tagger called a healthy report unreadable. A path given with the
+    prefix keeps it, as ``realpath`` does."""
+    given = Path(path)
+    result = given.resolve()
+    text = str(result)
+    if not text.startswith(_LONG_PREFIX) or str(given).startswith(_LONG_PREFIX):
+        return result
+    if text.startswith(_LONG_UNC_PREFIX):
+        return Path("\\\\" + text[len(_LONG_UNC_PREFIX):])
+    return Path(text[len(_LONG_PREFIX):])
+
+
+def confined(base: StrPath, relative: StrPath) -> Path:
+    """The resolved path of ``relative`` under ``base`` when it is a ``.pdf`` path inside ``base``,
+    whether or not the file is there: the one confinement of every PDF read (``resolve_in_storage``
+    here, ``core.pdfstore`` for the web, the tagger and the ``pdfs`` commands).
+
+    PDFNotFound(NOT_IN_STORAGE) for a path outside ``base`` (``../``, an absolute path elsewhere),
+    a non-PDF name, or a ``:`` anywhere but in the drive of an absolute path — ``C:a.pdf`` (Windows
+    reads it against that drive's own folder), ``a.pdf:x.pdf`` (an NTFS stream of ``a.pdf`` on
+    Windows, a plain name on Linux): refused the same way on both systems. Both sides are
+    resolved with ``resolved``. No stored ``file_path`` holds a ``:`` (the collector turns it into
+    ``_``).
+    """
+    text = os.fspath(relative)
+    given = Path(text)
+    drive = given.drive if given.is_absolute() else ""
+    if ":" in text[len(drive):]:
+        raise PDFNotFound(NOT_IN_STORAGE)
+    root = resolved(base)
+    path = resolved(root / text)
+    if not path.is_relative_to(root) or path.suffix.lower() != ".pdf":
+        raise PDFNotFound(NOT_IN_STORAGE)
+    return path
+
+
 def resolve_in_storage(base: StrPath, relative: StrPath) -> Path:
     """The resolved path of ``relative`` if it is a ``.pdf`` file inside ``base``.
 
-    Raises PDFNotFound(NOT_IN_STORAGE) for a path outside ``base`` (``../``, an
-    absolute path elsewhere) or a non-PDF name, and PDFNotFound(FILE_MISSING)
-    when the file does not exist.
+    Raises PDFNotFound(NOT_IN_STORAGE) when ``confined`` refuses it (outside ``base``, not
+    ``.pdf``, a ``:`` in a relative path), and PDFNotFound(FILE_MISSING) when the file does not
+    exist.
     """
-    root = Path(base).resolve()
-    path = (root / relative).resolve()
-    if not path.is_relative_to(root) or path.suffix.lower() != ".pdf":
-        raise PDFNotFound(NOT_IN_STORAGE)
+    path = confined(base, relative)
     if not path.is_file():
         raise PDFNotFound(FILE_MISSING)
     return path

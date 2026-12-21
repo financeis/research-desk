@@ -85,6 +85,55 @@ def test_storage_accepts_pdfs_inside_however_they_are_written(tmp_path):
     assert resolve_in_storage(str(root), "2026/123_report.PDF") == expected
 
 
+@pytest.mark.parametrize("relative", [
+    "C:good.pdf",            # a drive-relative path: Windows reads it as <the drive's folder>\good.pdf
+    "good.pdf:x.pdf",        # an NTFS stream of good.pdf on Windows, a plain name on Linux
+    "2026/a:b.pdf",
+    ":good.pdf",
+])
+def test_a_colon_in_a_relative_path_is_refused_on_every_system(tmp_path, monkeypatch, relative):
+    """The same answer on Windows and Linux, whether or not the file is there: neither reading
+    gets a chance (``good.pdf`` exists, and the working folder is the storage folder)."""
+    root = tmp_path / "reports"
+    (root / "2026").mkdir(parents=True)
+    (root / "good.pdf").write_bytes(b"%PDF-1.4")
+    monkeypatch.chdir(root)
+    assert _reason(root, relative) == NOT_FOUND
+    with pytest.raises(PDFNotFound) as exc:
+        pdf.confined(root, relative)
+    assert exc.value.message == NOT_FOUND
+
+
+def test_only_the_drive_of_an_absolute_path_may_hold_a_colon(tmp_path):
+    root = tmp_path / "reports"
+    root.mkdir()
+    inside = root / "good.pdf"
+    inside.write_bytes(b"%PDF-1.4")
+    assert resolve_in_storage(root, str(inside.resolve())) == inside.resolve()
+    assert _reason(root, str(inside.resolve()) + ":x.pdf") == NOT_FOUND
+
+
+def test_a_path_resolved_while_its_folder_is_being_made_is_still_inside(tmp_path, monkeypatch):
+    """Windows' realpath keeps its long-path prefix (``\\\\?\\``) when a folder on the way appears
+    while it resolves; resolve_in_storage takes it off as pdfstore does (one helper). The race,
+    made certain: every ``.pdf`` path resolves with the prefix."""
+    import os
+
+    root = tmp_path / "reports"
+    (root / "2026").mkdir(parents=True)
+    (root / "2026" / "a.pdf").write_bytes(b"%PDF-1.4")
+    real = os.path.realpath
+
+    def racing(path, *args, **kwargs):
+        text = real(path, *args, **kwargs)
+        return "\\\\?\\" + text if str(path).endswith(".pdf") else text
+
+    monkeypatch.setattr(os.path, "realpath", racing)
+    assert resolve_in_storage(root, "2026/a.pdf") == root / "2026" / "a.pdf"
+    assert pdf.confined(root, "2026/a.pdf") == root / "2026" / "a.pdf"
+    assert _reason(root, "../outside.pdf") == NOT_FOUND          # still confined
+
+
 def test_pdf_not_found_is_not_a_web_framework_error(tmp_path):
     with pytest.raises(PDFNotFound) as exc:
         resolve_in_storage(tmp_path, "missing.pdf")

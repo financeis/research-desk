@@ -110,7 +110,7 @@ def _outcome(call):
 
 @pytest.mark.parametrize("relative", [
     "good.pdf", "2026/05/sub.PDF", "missing.pdf", "folder.pdf", "../outside.pdf", "note.txt",
-    "../reports/good.pdf", "2026/../good.pdf",
+    "../reports/good.pdf", "2026/../good.pdf", "C:good.pdf", "good.pdf:x.pdf",
 ])
 def test_off_local_pdf_is_resolve_in_storage(storage, relative):
     _write(storage / "good.pdf", b"%PDF-1.4 good")
@@ -363,7 +363,8 @@ def test_object_names_never_change_unicode_form(storage):
     assert name != unicodedata.normalize("NFC", name)
 
 
-@pytest.mark.parametrize("relative", ["../x.pdf", "x.txt", "folder/../../x.pdf", "x.pdf.part"])
+@pytest.mark.parametrize("relative", ["../x.pdf", "x.txt", "folder/../../x.pdf", "x.pdf.part",
+                                      "C:x.pdf", "x.pdf:y.pdf", "2026\\a:b.pdf"])
 def test_object_names_are_confined(storage, relative):
     with pytest.raises(PDFNotFound) as exc:
         pdfstore.object_name(relative)
