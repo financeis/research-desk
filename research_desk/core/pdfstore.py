@@ -126,6 +126,7 @@ SHORT_DOWNLOAD = "받은 크기가 보관소가 알려 준 크기와 다릅니�
 CORRUPT_DOWNLOAD = "받은 내용의 지문(md5)이 보관소의 ETag와 다릅니다"
 TOO_SLOW = "받기가 {seconds}초 안에 끝나지 않았습니다"
 STORED_DIFFERS = "보관소가 돌려준 ETag가 올린 파일의 md5와 다릅니다"
+NO_ETAG = "보관소가 ETag를 돌려주지 않아 받은 내용을 확인할 수 없습니다"
 
 _BUCKET_RE = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
 _REGION_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
@@ -254,6 +255,7 @@ def _locate(relative: StrPath) -> tuple[Path, str]:
     """
     from research_desk.core import pdf
 
+    relative = _relative_text(relative)
     root = _resolved(settings.storage_base_dir())
     path = _resolved(root / relative)
     if not path.is_relative_to(root) or path.suffix.lower() != ".pdf":
@@ -261,6 +263,13 @@ def _locate(relative: StrPath) -> tuple[Path, str]:
     written = Path(os.path.abspath(root / relative))
     inside = written if written.is_relative_to(root) and written != root else path
     return path, inside.relative_to(root).as_posix()
+
+
+def _relative_text(relative: StrPath) -> str:
+    """``relative`` with every ``\\`` turned into ``/``: Windows reads a backslash as a folder
+    separator and Linux as part of a name, so without this the same ``file_path`` would name two
+    different objects on the two systems."""
+    return os.fspath(relative).replace("\\", "/")
 
 
 _LONG_PREFIX = "\\\\?\\"
@@ -587,6 +596,9 @@ def _download(remote: RemoteSettings, name: str, temp: Path, purpose: str) -> tu
     expected = response.get("ContentLength")
     etag = _clean_etag(response.get("ETag"))
     body = response["Body"]
+    if not etag:                    # nothing to check the bytes against: keep none of them
+        _close(body)
+        raise _unavailable(remote, "get_object", reason=NO_ETAG)
     digest = hashlib.md5()
     size = 0
     try:

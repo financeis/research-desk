@@ -8,8 +8,10 @@
   short (``cut_at``) or raises in the middle (``fail_at`` + ``fail_with``).
 - ``get_paginator("list_objects_v2")``: follows ``NextContinuationToken`` while ``IsTruncated``,
   as botocore's paginator does. A page holds ``page_size`` keys (fewer than ``MaxKeys``), in the
-  store's order (UTF-8 bytes). Any argument other than Bucket / Prefix / MaxKeys /
-  ContinuationToken (``EncodingType`` included) fails the call.
+  store's order (UTF-8 bytes). Tokens are opaque strings with ``+``, ``/`` and ``=`` in them, like
+  a real store's; a token it did not hand out is ``InvalidArgument``. Any argument other than
+  Bucket / Prefix / MaxKeys / ContinuationToken (``EncodingType`` included) fails the call.
+- ``no_etag``: keys whose GET and listing entry come without an ETag.
 
 Errors are real ``botocore.exceptions.ClientError``. ``errors[operation]`` is raised on every call
 of that operation; ``calls`` records each call (the body as its type, not its bytes). Any other
@@ -127,6 +129,8 @@ class FakeS3:
         self.objects: dict[str, bytes] = {}
         self.etags: dict[str, str] = {}          # key → stored ETag (unquoted) when not the md5
         self.put_etag: Optional[str] = None      # ETag put_object answers with, when not the md5
+        self.no_etag: set[str] = set()           # keys answered without an ETag
+        self._tokens: dict[str, int] = {}        # continuation token handed out → next index
         self.errors: dict[str, BaseException] = {}
         self.body_options: dict = {}
         self.calls: list[tuple[str, dict]] = []
@@ -162,6 +166,7 @@ class FakeS3:
                                   "ContentType": ContentType})
         self._check_bucket(Bucket, "PutObject")
         assert not isinstance(Body, (bytes, bytearray)), "the body must be a file handle"
+        assert Body.tell() == 0, "the body must be sent from its start"
         data = Body.read()
         if len(data) != ContentLength:
             raise client_error("IncompleteBody", 400, "PutObject")
@@ -180,8 +185,11 @@ class FakeS3:
         if Key not in self.objects:
             raise client_error("NoSuchKey", 404, "GetObject")
         data = self.objects[Key]
-        return {"Body": FakeBody(data, **self.body_options), "ContentLength": len(data),
-                "ETag": f'"{self.etag(Key)}"', "ContentType": "application/pdf"}
+        response = {"Body": FakeBody(data, **self.body_options), "ContentLength": len(data),
+                    "ContentType": "application/pdf"}
+        if Key not in self.no_etag:
+            response["ETag"] = f'"{self.etag(Key)}"'
+        return response
 
     def list_objects_v2(self, *, Bucket, Prefix="", MaxKeys=1000, ContinuationToken=None):
         self._call("list_objects_v2", {"Bucket": Bucket, "Prefix": Prefix, "MaxKeys": MaxKeys,
@@ -189,18 +197,27 @@ class FakeS3:
         self._check_bucket(Bucket, "ListObjectsV2")
         keys = sorted((key for key in self.objects if key.startswith(Prefix)),
                       key=lambda key: key.encode("utf-8"))
-        start = int(ContinuationToken) if ContinuationToken else 0
+        if ContinuationToken is None:
+            start = 0
+        elif ContinuationToken in self._tokens:
+            start = self._tokens[ContinuationToken]
+        else:
+            raise client_error("InvalidArgument", 400, "ListObjectsV2")
         take = min(self.page_size, MaxKeys)
         page = keys[start:start + take]
         truncated = start + take < len(keys)
         response = {"IsTruncated": truncated, "KeyCount": len(page), "MaxKeys": MaxKeys,
                     "Name": Bucket, "Prefix": Prefix}
         if page:
-            response["Contents"] = [{"Key": key, "Size": len(self.objects[key]),
-                                     "ETag": f'"{self.etag(key)}"', "StorageClass": "STANDARD"}
-                                    for key in page]
+            response["Contents"] = [
+                {"Key": key, "Size": len(self.objects[key]), "StorageClass": "STANDARD",
+                 **({} if key in self.no_etag else {"ETag": f'"{self.etag(key)}"'})}
+                for key in page]
         if truncated:
-            response["NextContinuationToken"] = str(start + take)
+            token = "1/" + base64.b64encode(hashlib.sha256(
+                f"{Prefix}|{start + take}|{len(self._tokens)}".encode()).digest()).decode() + "+"
+            self._tokens[token] = start + take
+            response["NextContinuationToken"] = token
         return response
 
     def get_paginator(self, operation: str) -> FakePaginator:

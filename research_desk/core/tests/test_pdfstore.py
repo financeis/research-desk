@@ -458,7 +458,9 @@ def test_listing_follows_short_truncated_pages_and_never_asks_for_encoded_keys(s
     assert sorted(listing) == [f"{number}.pdf" for number in range(5)]
     lists = [call for op, call in s3.calls if op == "list_objects_v2"]
     assert len(lists) == 3                                   # 2 + 2 + 2 keys, fewer than MaxKeys
-    assert [call["ContinuationToken"] for call in lists] == [None, "2", "4"]
+    # each next page asked with the opaque token the store handed out, exactly as given
+    assert [call["ContinuationToken"] for call in lists] == [None, *s3._tokens]
+    assert list(s3._tokens.values()) == [2, 4]
     assert all(call["Prefix"] == "pdf/" for call in lists)
     assert seen == [1, 3, 5]                                 # the marker "pdf/" is not a file
 
@@ -1100,3 +1102,159 @@ def test_the_real_client_reads_no_such_key_as_file_missing(monkeypatch, s3, stor
     with pytest.raises(PDFNotFound) as exc:
         pdfstore.local_pdf("a.pdf")
     assert exc.value.message == FILE_MISSING
+
+
+# ── keys and the wire, stricter (finding 8 of the package A review) ─────────
+
+def test_a_backslash_is_a_folder_separator_on_every_system(s3, storage):
+    """A ``file_path`` written with ``\\`` names the same object on Windows and on Linux (where a
+    backslash is an ordinary character): the key is built from ``/`` only."""
+    assert pdfstore._relative_text("2026\\05\\1_a.pdf") == "2026/05/1_a.pdf"
+    assert pdfstore._relative_text(Path("2026") / "05" / "1_a.pdf") == "2026/05/1_a.pdf"
+    assert pdfstore.object_name("2026\\05\\1_a.pdf") == "2026/05/1_a.pdf"
+    s3.store("pdf/2026/05/1_a.pdf", b"%PDF bs")
+    assert pdfstore.local_pdf("2026\\05\\1_a.pdf") == storage / "2026" / "05" / "1_a.pdf"
+    with pytest.raises(PDFNotFound) as exc:
+        pdfstore.object_name("..\\outside.pdf")
+    assert exc.value.message == NOT_IN_STORAGE
+
+
+def _listing_xml(entries, *, truncated=False, token=None, encoded=True):
+    items = "".join(
+        f"<Contents><Key>{key}</Key><Size>{size}</Size>"
+        + (f"<ETag>&quot;{etag}&quot;</ETag>" if etag is not None else "")
+        + "</Contents>"
+        for key, size, etag in entries)
+    return ('<?xml version="1.0" encoding="UTF-8"?>'
+            '<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
+            f"<Name>{BUCKET}</Name><Prefix>pdf%2F</Prefix><KeyCount>{len(entries)}</KeyCount>"
+            "<MaxKeys>1000</MaxKeys>"
+            + ("<EncodingType>url</EncodingType>" if encoded else "")
+            + f"<IsTruncated>{'true' if truncated else 'false'}</IsTruncated>"
+            + (f"<NextContinuationToken>{token}</NextContinuationToken>" if token else "")
+            + f"{items}</ListBucketResult>").encode("utf-8")
+
+
+def test_the_real_listing_follows_a_token_with_plus_slash_and_equals(monkeypatch, s3):
+    from urllib.parse import parse_qs, urlsplit
+
+    token = "1ab+c/d/ef==+"
+    etag = "0123456789abcdef0123456789abcdef"
+
+    def answer(request):
+        query = parse_qs(urlsplit(request.url).query, keep_blank_values=True)
+        if "continuation-token" not in query:
+            return AWSResponse(request.url, 200, {}, _Raw(_listing_xml(
+                [("pdf/1_first.pdf", 1, etag)], truncated=True, token=token)))
+        assert query["continuation-token"] == [token]           # sent back byte for byte
+        assert "continuation-token=1ab%2Bc%2Fd%2Fef%3D%3D%2B" in request.url
+        return AWSResponse(request.url, 200, {}, _Raw(_listing_xml([("pdf/2_second.pdf", 2, etag)])))
+
+    client, sent = _wire_client(answer)
+    monkeypatch.setattr(pdfstore, "_build_client", lambda remote, purpose: client)
+    assert pdfstore.remote_listing() == {"1_first.pdf": (1, etag), "2_second.pdf": (2, etag)}
+    assert len(sent) == 2
+
+
+def test_the_real_listing_decodes_keys_encoded_the_quote_plus_way(monkeypatch, s3):
+    """S3 encodes listed keys form-style: a space as ``+``, a ``+`` as ``%2B``, ``&`` as ``%26``."""
+    from urllib.parse import quote_plus
+
+    names = ["1_a+b c.pdf", "2_R&D 리포트.pdf", "3_a %2B b.pdf", "4_x&amp;y.pdf"]
+    etag = "0123456789abcdef0123456789abcdef"
+
+    def answer(request):
+        return AWSResponse(request.url, 200, {}, _Raw(_listing_xml(
+            [(quote_plus("pdf/" + name, safe="/"), number, etag)
+             for number, name in enumerate(names)])))
+
+    client, _ = _wire_client(answer)
+    monkeypatch.setattr(pdfstore, "_build_client", lambda remote, purpose: client)
+    assert sorted(pdfstore.remote_listing()) == sorted(names)
+
+
+def test_the_real_listing_reads_an_ampersand_sent_as_an_xml_entity(monkeypatch, s3):
+    """A store that does not encode the keys (no ``EncodingType`` in the answer) sends ``&`` as
+    ``&amp;``; nothing is URL-decoded then (a ``+`` stays a ``+``)."""
+    etag = "0123456789abcdef0123456789abcdef"
+
+    def answer(request):
+        return AWSResponse(request.url, 200, {}, _Raw(_listing_xml(
+            [("pdf/3_R&amp;D a+b.pdf", 7, etag)], encoded=False)))
+
+    client, _ = _wire_client(answer)
+    monkeypatch.setattr(pdfstore, "_build_client", lambda remote, purpose: client)
+    assert pdfstore.remote_listing() == {"3_R&D a+b.pdf": (7, etag)}
+
+
+def test_a_put_retried_after_a_503_sends_the_whole_file_again(monkeypatch, s3, storage):
+    data = b"%PDF-1.7 " + bytes(range(256)) * 300
+    bodies = []
+
+    def answer(request):
+        body = request.body
+        bodies.append(body.read() if hasattr(body, "read") else bytes(body or b""))
+        if len(bodies) == 1:
+            return AWSResponse(request.url, 503, {"Content-Type": "application/xml"}, _Raw(
+                b"<?xml version='1.0' encoding='UTF-8'?><Error><Code>ServiceUnavailable</Code>"
+                b"<Message>Please try again.</Message></Error>"))
+        return AWSResponse(request.url, 200, {"ETag": f'"{md5_hex(data)}"'}, _Raw(b""))
+
+    client, sent = _wire_client(answer)
+    monkeypatch.setattr(pdfstore, "_build_client", lambda remote, purpose: client)
+    pdfstore.upload_pdf("1_a.pdf", _write(storage / "1_a.pdf", data))
+    assert len(sent) == 2 and bodies == [data, data]
+    for request in sent:
+        headers = {key.lower(): value for key, value in request.headers.items()}
+        assert str(int(headers["content-length"])) == str(len(data))
+
+
+def test_a_put_answered_without_an_etag_is_not_an_upload(monkeypatch, s3, storage):
+    client, _ = _wire_client(lambda request: AWSResponse(request.url, 200, {}, _Raw(b"")))
+    monkeypatch.setattr(pdfstore, "_build_client", lambda remote, purpose: client)
+    with pytest.raises(StorageUnavailable) as exc:
+        pdfstore.upload_pdf("1_a.pdf", _write(storage / "1_a.pdf", b"%PDF"))
+    assert pdfstore.STORED_DIFFERS in str(exc.value)
+
+
+def test_a_get_answered_without_an_etag_keeps_nothing(monkeypatch, s3, storage):
+    """No ETag: nothing to check the bytes against, so nothing is put in the cache."""
+    data = b"%PDF-1.4 no etag"
+    client, _ = _wire_client(lambda request: AWSResponse(
+        request.url, 200, {"Content-Length": str(len(data))}, _Raw(data)), purpose=pdfstore.CACHE)
+    monkeypatch.setattr(pdfstore, "_build_client", lambda remote, purpose: client)
+    with pytest.raises(StorageUnavailable) as exc:
+        pdfstore.local_pdf("1_a.pdf")
+    assert pdfstore.NO_ETAG in str(exc.value)
+    assert not (storage / "1_a.pdf").exists() and _leftovers(storage) == []
+
+
+def test_a_listed_object_without_an_etag_matches_no_file(monkeypatch, s3):
+    def answer(request):
+        return AWSResponse(request.url, 200, {}, _Raw(_listing_xml([("pdf/1_a.pdf", 4, None)])))
+
+    client, _ = _wire_client(answer)
+    monkeypatch.setattr(pdfstore, "_build_client", lambda remote, purpose: client)
+    listing = pdfstore.remote_listing()
+    assert listing == {"1_a.pdf": (4, "")}
+    assert not pdfstore.etag_matches(listing["1_a.pdf"][1], md5_hex(b"%PDF"))
+
+
+def test_the_fake_listing_hands_out_opaque_tokens_and_refuses_others(s3):
+    for number in range(5):
+        s3.store(f"pdf/{number}.pdf", b"%PDF")
+    assert sorted(pdfstore.remote_listing()) == [f"{number}.pdf" for number in range(5)]
+    tokens = [kwargs["ContinuationToken"] for name, kwargs in s3.calls
+              if name == "list_objects_v2" and kwargs["ContinuationToken"]]
+    assert len(tokens) == 2 and all(set("+/=") & set(token) for token in tokens)
+    with pytest.raises(Exception) as exc:
+        s3.list_objects_v2(Bucket=BUCKET, Prefix="pdf/", ContinuationToken="1")
+    assert "InvalidArgument" in str(exc.value)
+
+
+def test_the_fake_can_leave_out_the_etag(s3, storage):
+    s3.store("pdf/a.pdf", b"%PDF")
+    s3.no_etag.add("pdf/a.pdf")
+    assert pdfstore.remote_listing() == {"a.pdf": (4, "")}
+    with pytest.raises(StorageUnavailable):
+        pdfstore.local_pdf("a.pdf")
