@@ -10,13 +10,15 @@ Two reachability checks (for ``doctor``) name no table and read no row:
 ``rest_status`` (one GET of the REST root) and ``public_names`` (the table and
 function names of the ``public`` schema, from the catalog). Both have a time
 limit; their failure is ``DBUnreachable``, whose text is the error's class name
-only — never the address, the key or the password.
+or one of ``rest_status``'s fixed sentences — never the address, the key or the
+password.
 """
 from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Iterable, Optional
+from urllib.parse import urlsplit
 
 import asyncpg
 import httpx
@@ -26,6 +28,10 @@ from research_desk.core import settings
 
 REST_CHECK_TIMEOUT_S = 5.0
 CATALOG_TIMEOUT_S = 5.0
+# rest_status's two fixed refusals (``DBUnreachable`` texts): they name the setting, never the address.
+REST_NOT_HTTPS = "SUPABASE_URL이 https:// 주소가 아니라서 키를 보내지 않았습니다"
+REST_NOT_JSON = "SUPABASE_URL이 가리키는 곳의 답이 Supabase REST의 답(JSON)이 아닙니다"
+_PLAIN_HTTP_HOSTS = ("127.0.0.1", "localhost")   # this PC: a local Supabase, a test server
 
 # The catalog of the public schema: names only (pg_tables / pg_proc list every
 # table and function whatever the user's rights on them).
@@ -36,7 +42,8 @@ _PUBLIC_FUNCTIONS = ("select p.proname from pg_catalog.pg_proc p "
 
 
 class DBUnreachable(Exception):
-    """A reachability check got no usable answer. ``str()`` is the error's class name only."""
+    """A reachability check got no usable answer. ``str()`` is the error's class name, or a fixed
+    sentence (``REST_NOT_HTTPS``, ``REST_NOT_JSON``) that names the setting, not its value."""
 
 
 def supabase_client(url: str, service_key: str) -> Client:
@@ -44,21 +51,50 @@ def supabase_client(url: str, service_key: str) -> Client:
     return create_client(url, service_key)
 
 
+def _sends_keys(url: str) -> bool:
+    """Whether a key may go to ``url``: ``https://``, or plain ``http://`` to this PC only.
+    ``ValueError`` for an address that cannot be read."""
+    parts = urlsplit(url)
+    scheme, host = parts.scheme.lower(), (parts.hostname or "").lower()
+    return scheme == "https" or (scheme == "http" and host in _PLAIN_HTTP_HOSTS)
+
+
+def _is_json(content_type: str) -> bool:
+    media = content_type.split(";", 1)[0].strip().lower()
+    return media == "application/json" or (media.startswith("application/") and media.endswith("+json"))
+
+
 def rest_status(url: str, service_key: str, *, timeout: float = REST_CHECK_TIMEOUT_S,
                 transport: Optional[httpx.BaseTransport] = None) -> int:
     """The HTTP status of one GET of the REST root ``<url>/rest/v1/`` with the headers supabase-py
-    sends (``apikey`` and ``Authorization: Bearer``). That root answers only a service (secret)
-    key: 200 means the address and the key work; 401/403 mean the key is refused. Names no table
-    and reads no body. ``DBUnreachable`` when there is no answer within ``timeout`` seconds or the
-    address cannot be used. ``transport``: tests answer without a network."""
+    sends (``apikey`` and ``Authorization: Bearer``). 200 means the address answers as Supabase
+    REST and takes the key (not that it is the service key: what kind of key it is, ``doctor``
+    reads from the key itself); 401/403 mean the key is refused. Names no table and reads no body.
+
+    ``DBUnreachable`` when there is no answer within ``timeout`` seconds or the address cannot be
+    used (the error's class name), when ``url`` is not ``https://`` — plain ``http://`` only to
+    ``127.0.0.1``/``localhost`` — so the key is never sent readable over the network
+    (``REST_NOT_HTTPS``, before anything is sent), and when a 200 is not JSON, so a web page at a
+    mistyped address is not taken for the REST root (``REST_NOT_JSON``). ``transport``: tests
+    answer without a network."""
+    try:
+        allowed = _sends_keys(url)
+    except ValueError as exc:   # a malformed address
+        raise DBUnreachable(type(exc).__name__) from None
+    if not allowed:
+        raise DBUnreachable(REST_NOT_HTTPS)
     target = url.rstrip("/") + "/rest/v1/"
     headers = {"apikey": service_key, "Authorization": f"Bearer {service_key}"}
     try:
         with httpx.Client(timeout=timeout, transport=transport, follow_redirects=False) as client:
             with client.stream("GET", target, headers=headers) as response:
-                return response.status_code
+                status = response.status_code
+                json_answer = _is_json(response.headers.get("content-type", ""))
     except Exception as exc:   # httpx errors, a malformed address
         raise DBUnreachable(type(exc).__name__) from None
+    if status == 200 and not json_answer:
+        raise DBUnreachable(REST_NOT_JSON)
+    return status
 
 
 async def public_names(url: str, *, timeout: float = CATALOG_TIMEOUT_S) -> tuple[frozenset[str], frozenset[str]]:

@@ -2,8 +2,10 @@
 in any output, and nothing written. Every way out is a fake (see conftest.py)."""
 from __future__ import annotations
 
+import base64
 import builtins
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -189,6 +191,83 @@ def test_the_rest_check_without_an_answer(healthy):
     assert result.status == PROBLEM
     assert result.detail.startswith('Supabase REST에 닿지 못했습니다(ConnectTimeout).')
     assert 'scripts/check-network.ps1' in result.detail
+
+
+def _jwt_part(data) -> str:
+    raw = data if isinstance(data, bytes) else json.dumps(data).encode('utf-8')
+    return base64.urlsafe_b64encode(raw).rstrip(b'=').decode('ascii')
+
+
+def fake_jwt(payload) -> str:
+    """A key shaped like Supabase's old JWT keys, made here (never a real one): a fake signature."""
+    return '.'.join((_jwt_part({'alg': 'HS256', 'typ': 'JWT'}), _jwt_part(payload),
+                     _jwt_part(b'fake-signature-SECRET-0011')))
+
+
+def _claims(role=None) -> dict:
+    claims = {'iss': 'supabase', 'ref': 'fakeprojectref0012', 'iat': 1700000000, 'exp': 2000000000}
+    return claims if role is None else {**claims, 'role': role}
+
+
+def assert_no_key_material(text: str, key: str) -> None:
+    """Neither the key, nor a part of it, nor what its payload says (the role read from it included)."""
+    assert key not in text
+    for piece in key.split('.'):
+        assert piece not in text
+    for word in ('fakeprojectref0012', '1700000000', '2000000000', 'anon', 'authenticated', 'FAKE-00',
+                 'sb_publishable_', 'sb_secret_'):
+        assert word not in text
+
+
+@pytest.mark.parametrize('key', [fake_jwt(_claims('anon')), fake_jwt(_claims('authenticated')),
+                                 fake_jwt(_claims('')), 'sb_publishable_FAKE-0013'],
+                         ids=['anon', 'authenticated', 'empty role', 'publishable'])
+def test_another_kind_of_key_in_the_service_key_setting_is_a_problem(healthy, monkeypatch, key):
+    """Read on this PC from the key itself (no network, no signature check): the key is not sent."""
+    monkeypatch.setenv('SUPABASE_SERVICE_KEY', key)
+    result = run('web')
+    rest = by_key(result)['db_rest']
+    assert rest.status == PROBLEM
+    assert rest.detail.startswith('서비스 키 자리에 다른 종류의 키가 들어 있습니다.')
+    assert 'SUPABASE_SERVICE_KEY' in rest.detail
+    assert healthy.rest.calls == []
+    assert result.exit_code == 4
+    assert_no_key_material(outputs(result), key)
+
+
+def test_a_service_role_key_is_called_the_service_key_when_rest_answers(healthy, monkeypatch):
+    key = fake_jwt(_claims('service_role'))
+    monkeypatch.setenv('SUPABASE_SERVICE_KEY', key)
+    result = run('full')
+    assert by_key(result)['db_rest'] == checks.Result('db_rest', 'DB 연결(REST)', REQUIRED, OK,
+                                                      'Supabase REST가 서비스 키로 답했습니다')
+    assert healthy.rest.calls == [(('https://ref.supabase.co', key), {})]
+    assert_no_key_material(outputs(result), key)
+
+
+@pytest.mark.parametrize('key', ['sb_secret_FAKE-0014', SERVICE_KEY, fake_jwt(_claims()),
+                                 f'{_jwt_part({"alg": "HS256"})}.not-json-0015.{_jwt_part(b"sig")}',
+                                 f'{_jwt_part({"alg": "HS256"})}.{_jwt_part([1, 2])}.{_jwt_part(b"sig")}',
+                                 'one-SECRET-16.two-SECRET-17.three-SECRET-18.four-SECRET-19',
+                                 'first-SECRET-20.second-SECRET-21'],
+                         ids=['secret', 'plain', 'no role', 'payload not json', 'payload not an object',
+                              'four parts', 'two parts'])
+def test_a_key_whose_kind_cannot_be_read_is_not_called_the_service_key(healthy, monkeypatch, key):
+    monkeypatch.setenv('SUPABASE_SERVICE_KEY', key)
+    result = run('full')
+    rest = by_key(result)['db_rest']
+    assert rest.status == OK and rest.detail == 'Supabase REST가 답했습니다'
+    assert healthy.rest.calls == [(('https://ref.supabase.co', key), {})]
+    assert_no_key_material(outputs(result), key)
+
+
+def test_an_address_the_key_is_not_sent_to_is_named_not_shown(healthy, monkeypatch):
+    monkeypatch.setenv('SUPABASE_URL', 'http://ref.supabase.co')
+    healthy.rest.answer = db.DBUnreachable(db.REST_NOT_HTTPS)
+    result = one('db_rest')
+    assert result.status == PROBLEM
+    assert result.detail.startswith(f'Supabase REST에 닿지 못했습니다({db.REST_NOT_HTTPS}).')
+    assert 'ref.supabase.co' not in result.detail
 
 
 def test_the_rest_check_waits_for_the_settings(healthy, monkeypatch):

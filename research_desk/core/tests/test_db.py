@@ -268,12 +268,15 @@ DB_PASSWORD = "db-password-do-not-print-0002"
 DB_URL = f"postgresql://postgres.ref:{DB_PASSWORD}@db.example.invalid:6543/postgres"
 
 
+OPENAPI = {"content-type": "application/openapi+json; charset=utf-8"}   # what PostgREST's root sends
+
+
 def test_rest_status_gets_the_rest_root_with_the_service_key():
     seen = []
 
     def answer(request):
         seen.append(request)
-        return httpx.Response(200, text="{}")
+        return httpx.Response(200, headers=OPENAPI, text="{}")
 
     status = db.rest_status("https://x.supabase.co/", SERVICE_KEY, transport=httpx.MockTransport(answer))
     assert status == 200
@@ -315,11 +318,61 @@ def test_rest_status_has_a_time_limit(monkeypatch):
         return real_client(**kwargs)
 
     monkeypatch.setattr(db.httpx, "Client", client)
-    transport = httpx.MockTransport(lambda request: httpx.Response(200))
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, headers=OPENAPI))
     db.rest_status("https://x.supabase.co", SERVICE_KEY, transport=transport)
     db.rest_status("https://x.supabase.co", SERVICE_KEY, timeout=2, transport=transport)
     assert [kwargs["timeout"] for kwargs in made] == [db.REST_CHECK_TIMEOUT_S, 2]
     assert db.REST_CHECK_TIMEOUT_S == 5.0
+
+
+@pytest.mark.parametrize("url", ["http://x.supabase.co", "HTTP://x.supabase.co/", "ftp://x.supabase.co",
+                                 "x.supabase.co", "//x.supabase.co", "http://127.0.0.2:54321",
+                                 "http://localhost.x.supabase.co", "http://127.0.0.1.x.supabase.co"])
+def test_rest_status_sends_no_key_to_an_address_that_is_not_https(url):
+    """A key over plain http would cross the network readable: refused before any header is sent."""
+    seen = []
+    transport = httpx.MockTransport(lambda request: seen.append(request) or httpx.Response(200, json={}))
+    with pytest.raises(db.DBUnreachable) as exc:
+        db.rest_status(url, SERVICE_KEY, transport=transport)
+    assert str(exc.value) == db.REST_NOT_HTTPS
+    assert "SUPABASE_URL" in str(exc.value)
+    assert "supabase.co" not in str(exc.value) and SERVICE_KEY not in str(exc.value)
+    assert exc.value.__cause__ is None and seen == []
+
+
+def test_rest_status_sends_nothing_to_an_address_it_cannot_read():
+    seen = []
+    transport = httpx.MockTransport(lambda request: seen.append(request) or httpx.Response(200, json={}))
+    with pytest.raises(db.DBUnreachable) as exc:
+        db.rest_status("https://[x.supabase.co", SERVICE_KEY, transport=transport)
+    assert str(exc.value) == "ValueError" and seen == []
+
+
+@pytest.mark.parametrize("url", ["https://x.supabase.co", "HTTPS://x.supabase.co/",
+                                 "http://127.0.0.1:54321", "http://localhost:54321/", "http://LOCALHOST"])
+def test_rest_status_sends_to_https_or_to_this_pc(url):
+    seen = []
+    transport = httpx.MockTransport(lambda request: seen.append(request) or httpx.Response(200, json={}))
+    assert db.rest_status(url, SERVICE_KEY, transport=transport) == 200
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize("content_type", ["application/openapi+json; charset=utf-8", "application/json",
+                                          "Application/JSON;charset=utf-8"])
+def test_a_200_in_json_is_the_rest_roots_answer(content_type):
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, headers={"content-type": content_type}))
+    assert db.rest_status("https://x.supabase.co", SERVICE_KEY, transport=transport) == 200
+
+
+@pytest.mark.parametrize("content_type", [None, "text/html; charset=utf-8", "text/plain", "application/jsonp"])
+def test_a_200_that_is_not_json_is_not_the_rest_root(content_type):
+    """A mistyped address (a web page, a proxy's sign-in page) also answers 200."""
+    headers = {} if content_type is None else {"content-type": content_type}
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, headers=headers, text="<html></html>"))
+    with pytest.raises(db.DBUnreachable) as exc:
+        db.rest_status("https://x.supabase.co", SERVICE_KEY, transport=transport)
+    assert str(exc.value) == db.REST_NOT_JSON
+    assert "SUPABASE_URL" in str(exc.value) and "supabase.co" not in str(exc.value)
 
 
 class CatalogConn:

@@ -18,6 +18,9 @@ plus Telethon's ``.session``), and the codex lookup (``core.llm``: ``CODEX_BIN``
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -53,6 +56,11 @@ GIT_TIMEOUT_S = 5
 
 DB_SETTINGS = {FULL: ('SUPABASE_URL', 'SUPABASE_SERVICE_KEY', 'SUPABASE_DB_URL'),
                WEB: ('SUPABASE_URL', 'SUPABASE_SERVICE_KEY')}
+SERVICE_ROLE = 'service_role'                # the role an old-style (JWT) service key says it has
+PUBLISHABLE_KEY_PREFIX = 'sb_publishable_'   # Supabase's new public key: never the service key
+_BASE64URL = re.compile(r'[A-Za-z0-9_-]+')
+WRONG_KIND_OF_KEY = ('서비스 키 자리에 다른 종류의 키가 들어 있습니다. SUPABASE_SERVICE_KEY에 Supabase 설정의 '
+                     'service_role 키(또는 secret 키)를 넣으세요')
 AI_KEYS = ('OPENAI_API_KEY', 'ANTHROPIC_API_KEY')
 ANALYSIS_ROLE = 'PHASE2'   # LLM_MODEL_PHASE2: the web app's analysis and comparison model
 TELEGRAM_SETTINGS = ('TELEGRAM_API_ID', 'TELEGRAM_API_HASH', 'TELEGRAM_CHANNEL')
@@ -123,17 +131,38 @@ def check_settings(profile: str, env_file: bool) -> Outcome:
     return OK, f'{", ".join(needed)} 있음({source}에서 읽음)'
 
 
+def key_role(key: str) -> Optional[str]:
+    """The ``role`` an old-style Supabase key (a JWT: three dot-separated base64url parts) says it
+    has, read here from its middle part: no network, no signature check. None when the key is not
+    shaped like that or says no role (the new ``sb_secret_…`` keys, anything else). Never printed."""
+    parts = key.split('.')
+    if len(parts) != 3 or not all(_BASE64URL.fullmatch(part) for part in parts):
+        return None
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(parts[1] + '=' * (-len(parts[1]) % 4)))
+    except ValueError:   # not base64, not UTF-8, not JSON
+        return None
+    if not isinstance(payload, dict) or 'role' not in payload:
+        return None
+    return str(payload['role'])
+
+
 def check_db_rest(profile: str, env_file: bool) -> Outcome:
     url, key = _value('SUPABASE_URL'), _value('SUPABASE_SERVICE_KEY')
     if not url or not key:
         return SKIPPED, f'SUPABASE_URL·SUPABASE_SERVICE_KEY가 없어 보지 못했습니다. {SETTINGS_FIRST}'
+    role = key_role(key)
+    if key.startswith(PUBLISHABLE_KEY_PREFIX) or (role is not None and role != SERVICE_ROLE):
+        return PROBLEM, WRONG_KIND_OF_KEY   # the key is not sent anywhere
     try:
         status = db.rest_status(url, key)
     except db.DBUnreachable as exc:
         return PROBLEM, (f'Supabase REST에 닿지 못했습니다({exc}). SUPABASE_URL과 네트워크를 확인하세요. '
                          f'{NETWORK_HINT}')
     if status == 200:
-        return OK, 'Supabase REST가 서비스 키로 답했습니다'
+        if role == SERVICE_ROLE:
+            return OK, 'Supabase REST가 서비스 키로 답했습니다'
+        return OK, 'Supabase REST가 답했습니다'   # the key's kind cannot be read from the key
     if status in (401, 403):
         return PROBLEM, (f'Supabase가 키를 거부했습니다(HTTP {status}). SUPABASE_SERVICE_KEY에 service_role '
                          '키(또는 secret 키)를 넣으세요')

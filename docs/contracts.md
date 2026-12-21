@@ -239,7 +239,7 @@
 | 키 | 항목 | full | web | 보는 것 |
 |---|---|---|---|---|
 | `settings` | 설정 값 | 필수 | 필수 | `SUPABASE_URL`·`SUPABASE_SERVICE_KEY`(full은 `SUPABASE_DB_URL`도). 빈 값은 없는 것 |
-| `db_rest` | DB 연결(REST) | 필수 | 필수 | `GET <SUPABASE_URL>/rest/v1/`을 서비스 키로 한 번(5초). 200이면 정상, 401·403은 키 거부. 설정이 없으면 `건너뜀` |
+| `db_rest` | DB 연결(REST) | 필수 | 필수 | 먼저 이 PC에서 키 모양만 본다(네트워크·서명 확인 없음, 키 내용은 찍지 않음): 옛 모양 키(점으로 나뉜 세 조각, JWT)에 적힌 역할(`role`)이 `service_role`이 아니거나 키가 `sb_publishable_`로 시작하면 키를 보내지 않고 `문제`(`서비스 키 자리에 다른 종류의 키가 들어 있습니다. …`). 그다음 `GET <SUPABASE_URL>/rest/v1/`을 서비스 키로 한 번(5초). `SUPABASE_URL`이 `https://`가 아니면(이 PC의 `http://127.0.0.1`·`http://localhost`만 예외) 키를 보내지 않고 `문제`. 200이고 답이 JSON이면 정상 — 역할이 `service_role`로 읽힌 키는 `Supabase REST가 서비스 키로 답했습니다`, 역할을 읽을 수 없는 키(새 모양 `sb_secret_…` 등)는 `Supabase REST가 답했습니다`만. JSON이 아닌 200(주소가 다른 웹 페이지)은 `문제`, 401·403은 키 거부. 설정이 없으면 `건너뜀` |
 | `db_direct` | DB 직접 연결과 표 | 필수 | - | `SUPABASE_DB_URL`로 연결(5초)해 `public`의 표·DB 함수 이름만 읽어 필요한 표 15개·DB 함수 4개(`migrations/*.sql`이 만드는 것)와 맞춰 본다 |
 | `stock_list` | 종목표 버전 | 필수 | 필수 | `KRX_CSV_PATH`를 읽고 버전 정보 파일과 지문이 맞는지 |
 | `pdf_store` | PDF 보관소 | 필수 | 필수 | `STORAGE_BASE_DIR`가 있는 폴더인지. 원격 보관소가 켜져 있으면 설정이 맞는지와 버킷 확인 요청(`head_bucket`) 한 번(한 번만 시도, 5초) — 빈 버킷도 정상 |
