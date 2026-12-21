@@ -18,7 +18,8 @@
 - scrypt runs on the login's own 4 threads, never on the event loop thread nor its default
   executor: at most 4 at once even when requests are cancelled mid-check (a check is counted
   until its thread is done with it); at most 16 more wait, and a login beyond that is 503 at once
-  without a check; a remembered login still passes; the threads stop when the app stops.
+  without a check; a remembered login still passes; the threads stop when the app stops, however
+  its lifespan ends, or when the login is let go unstopped, and never keep a process from ending.
 - The login runs before the origin and host checks: without credentials anything is 401, with
   them the old 403 / 400 answers come back.
 - A request the browser marks ``Sec-Fetch-Site: cross-site`` or ``same-site`` (a sibling
@@ -40,16 +41,24 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import gc
 import logging
+import os
+import subprocess
+import sys
 import threading
 import time
+import weakref
+from pathlib import Path
 
 import httpx
 import pytest
 from fastapi import WebSocket
 from fastapi.testclient import TestClient
+from starlette.responses import PlainTextResponse
 from starlette.websockets import WebSocketDisconnect
 
+import research_desk
 from research_desk.features.companies import service as companies_service
 from research_desk.web import access
 from research_desk.web import app as app_module
@@ -62,6 +71,7 @@ UNAUTHORIZED = {'detail': '인증이 필요합니다.'}
 CHALLENGE = 'Basic realm="Research Desk", charset="UTF-8"'
 UNDO = '/api/review/undo/unknown'
 AUDIT = 'research_desk.web.audit'
+REPOSITORY = Path(research_desk.__file__).resolve().parent.parent
 
 
 def basic(name: str, password: str, scheme: str = 'Basic') -> dict:
@@ -469,6 +479,136 @@ def test_the_check_threads_stop_with_the_test_client_too(login_app, monkeypatch)
             assert client.get('/', headers=basic('kim', 'wrong password!!')).status_code == 401
     assert len(threads) == 2 and threads[0] is not threads[1]
     assert not [thread for thread in threads if thread.is_alive()]
+
+
+def recording_threads(monkeypatch) -> list:
+    threads = []
+    real = access.verify
+
+    def verify(password, stored):
+        threads.append(threading.current_thread())
+        return real(password, stored)
+
+    monkeypatch.setattr(access, 'verify', verify)
+    return threads
+
+
+def login_get_scope() -> dict:
+    return {'type': 'http', 'method': 'GET', 'path': '/', 'raw_path': b'/', 'query_string': b'',
+            'headers': [(b'host', b'testserver'),
+                        (b'authorization', basic('kim', PASSWORD)['Authorization'].encode())],
+            'client': ('127.0.0.1', 5), 'server': ('testserver', 80), 'scheme': 'http'}
+
+
+async def answered_status(app, scope) -> int:
+    sent = []
+
+    async def receive():
+        return {'type': 'http.request', 'body': b'', 'more_body': False}
+
+    async def send(message):
+        sent.append(message)
+
+    await app(scope, receive, send)
+    return sent[0]['status']
+
+
+@pytest.mark.parametrize('ending', ['shutdown-raises', 'cancelled'])
+async def test_the_check_threads_stop_however_the_lifespan_ends(users, pauses, monkeypatch, ending):
+    """A lifespan that ends without ``lifespan.shutdown.complete`` or ``.failed`` — the app's
+    shutdown raises before it answers, or the lifespan is cancelled (a second Ctrl+C) — still
+    stops the check threads."""
+    threads = recording_threads(monkeypatch)
+
+    async def inner(scope, receive, send):
+        if scope['type'] == 'lifespan':
+            assert (await receive())['type'] == 'lifespan.startup'
+            await send({'type': 'lifespan.startup.complete'})
+            await receive()
+            raise RuntimeError('the shutdown failed')
+        await PlainTextResponse('ok')(scope, receive, send)
+
+    login = BasicLogin(inner, users=users)
+    inbox, outbox = asyncio.Queue(), asyncio.Queue()
+    scope = {'type': 'lifespan', 'asgi': {'version': '3.0', 'spec_version': '2.0'}, 'state': {}}
+    lifespan = asyncio.create_task(login(scope, inbox.get, outbox.put))
+    await inbox.put({'type': 'lifespan.startup'})
+    assert (await outbox.get())['type'] == 'lifespan.startup.complete'
+    assert await answered_status(login, login_get_scope()) == 200
+    assert len(threads) == 1 and threads[0].is_alive()
+    if ending == 'cancelled':
+        lifespan.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await lifespan
+    else:
+        await inbox.put({'type': 'lifespan.shutdown'})
+        with pytest.raises(RuntimeError):
+            await lifespan
+    assert outbox.empty()
+    assert not threads[0].is_alive()
+
+
+async def test_a_login_dropped_without_a_stop_lets_its_threads_go(users, pauses, monkeypatch):
+    """The fallback: a BasicLogin that is never stopped (no lifespan, no ``close()``) and is let go
+    tells its threads to stop; nothing it made keeps it alive."""
+    threads = recording_threads(monkeypatch)
+
+    async def inner(scope, receive, send):
+        await PlainTextResponse('ok')(scope, receive, send)
+
+    login = BasicLogin(inner, users=users)
+    assert await answered_status(login, login_get_scope()) == 200
+    assert threads[0].is_alive()
+    gone = weakref.ref(login)
+    del login
+    gc.collect()
+    assert gone() is None
+    threads[0].join(timeout=10)
+    assert not threads[0].is_alive()
+
+
+NEVER_STOPPED = """
+import asyncio, sys, threading
+from research_desk.core import settings
+settings.ENV_FILE_ENABLED = False   # never this PC's real .env
+from starlette.responses import PlainTextResponse
+from research_desk.web import access
+from research_desk.web.app import BasicLogin, LOGIN_THREAD_NAME
+
+async def inner(scope, receive, send):
+    await PlainTextResponse('ok')(scope, receive, send)
+
+login = BasicLogin(inner, users={'kim': access.parse_hash(access.hash_password(sys.argv[1]))})
+scope = {'type': 'http', 'method': 'GET', 'path': '/', 'raw_path': b'/', 'query_string': b'',
+         'headers': [(b'host', b'testserver'), (b'authorization', sys.argv[2].encode())],
+         'client': ('127.0.0.1', 5), 'server': ('testserver', 80), 'scheme': 'http'}
+
+async def receive():
+    return {'type': 'http.request', 'body': b'', 'more_body': False}
+
+sent = []
+
+async def send(message):
+    sent.append(message)
+
+asyncio.run(login(scope, receive, send))
+alive = [t for t in threading.enumerate() if t.name.startswith(LOGIN_THREAD_NAME)]
+print(sent[0]['status'], len(alive), flush=True)
+"""
+
+
+def test_a_process_with_check_threads_that_were_never_stopped_still_ends(tmp_path):
+    """No lifespan, no ``close()``, the BasicLogin still held at the end: the process ends at once.
+    The process reads no .env (switched off first), gets a hand-built environment, serves nothing
+    and runs in an empty folder; on a hang the timeout kills it."""
+    environment = {name: os.environ[name] for name in ('SYSTEMROOT', 'PATH', 'TEMP', 'TMP') if name in os.environ}
+    environment.update(PYTHONIOENCODING='utf-8', PYTHONPATH=str(REPOSITORY))
+    started = time.monotonic()
+    result = subprocess.run([sys.executable, '-c', NEVER_STOPPED, PASSWORD, basic('kim', PASSWORD)['Authorization']],
+                            cwd=tmp_path, env=environment, capture_output=True, text=True, encoding='utf-8',
+                            timeout=60)
+    assert (result.returncode, result.stdout) == (0, '200 1\n'), result.stderr
+    assert time.monotonic() - started < 30
 
 
 async def test_a_cancelled_request_does_not_let_a_fifth_check_start(dist, users, pauses, monkeypatch):

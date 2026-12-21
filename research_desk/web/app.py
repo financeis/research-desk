@@ -42,7 +42,9 @@ Basic realm="Research Desk", charset="UTF-8"``. A password is checked with scryp
 (``access.verify``) on the login's own ``LOGIN_SLOTS`` (4) threads, so at most 4 at once even when
 browsers give up on their requests; at most ``LOGIN_WAITING`` (16) more checks wait for a thread,
 and a request beyond that is 503 ``{"detail": "로그인 확인이 밀려 있습니다. 잠시 뒤 다시 시도해
-주세요."}`` (``Retry-After: 1``) at once, without a check. The threads stop when the app stops. An
+주세요."}`` (``Retry-After: 1``) at once, without a check. The threads stop when the app stops,
+however its lifespan ends, or when the login is let go unstopped; they never keep the process
+from ending. An
 unknown name is checked against a random hash, so it costs the same; a wrong one waits
 ``FAILED_LOGIN_DELAY_S`` before its 401. A header that is not Basic credentials (another scheme,
 bad base64, no colon, over 4096 bytes, a password over 1024 bytes — ``access.basic_credentials``)
@@ -87,6 +89,7 @@ import os
 import re
 import secrets
 import threading
+import weakref
 from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
@@ -278,6 +281,15 @@ class _Busy(Exception):
     """Too many checks are running or waiting already: the request gets 503 ``BUSY`` at once."""
 
 
+def _let_the_threads_go(box: list) -> None:
+    """The fallback of a ``BasicLogin`` that was never stopped and is let go (or the process
+    ends): its check threads are told to stop, a check still waiting is dropped. No wait — it may
+    run on any thread, one of those included."""
+    threads, box[0] = box[0], None
+    if threads is not None:
+        threads.shutdown(wait=False, cancel_futures=True)
+
+
 class BasicLogin:
     """HTTP Basic login over the whole app but ``GET OPEN_PATH`` (see the module text).
 
@@ -290,7 +302,11 @@ class BasicLogin:
     keeps its thread busy and cannot make room for a fifth one (a check still waiting for a
     thread is dropped). At most ``LOGIN_SLOTS + LOGIN_WAITING`` checks are counted at once; a
     request that would be one more is answered 503 ``BUSY`` without a check or a wait. The
-    threads stop when the app stops (the lifespan's shutdown) or on ``close()``."""
+    threads stop when the app stops (the lifespan's shutdown), whenever the lifespan call ends
+    otherwise (its shutdown raised, it was cancelled), on ``close()``, and — the fallback — when
+    the BasicLogin is let go without any of those. An idle thread never keeps the process from
+    ending (Python wakes the pool's threads when it exits); a running check ends in tens of
+    milliseconds."""
 
     def __init__(self, app: ASGIApp, users: Mapping[str, access.PasswordHash]) -> None:
         self.app = app
@@ -299,13 +315,18 @@ class BasicLogin:
         self._secret = secrets.token_bytes(32)
         self._unknown = access.dummy_hash()
         self._passed: OrderedDict[bytes, str] = OrderedDict()
-        self._threads: Optional[ThreadPoolExecutor] = None
+        # the check threads, in a box the fallback holds (it must not hold self)
+        self._threads: list[Optional[ThreadPoolExecutor]] = [None]
+        weakref.finalize(self, _let_the_threads_go, self._threads)
         self._counted = 0                     # checks handed to the threads, not yet done
         self._counted_lock = threading.Lock()   # the threads' done callbacks count down
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope['type'] == 'lifespan':
-            await self.app(scope, receive, self._stopping_with_the_app(send))
+            try:
+                await self.app(scope, receive, self._stopping_with_the_app(send))
+            finally:
+                self.close()   # however the lifespan ended: shut down, failed, raised, cancelled
             return
         if scope['type'] != 'http':
             # No feature has a websocket address, and none may ever open one without the login:
@@ -371,7 +392,7 @@ class BasicLogin:
     def close(self) -> None:
         """Stop the check threads: a check still waiting is dropped, a running one is waited for
         (tens of milliseconds). The next check makes new threads."""
-        threads, self._threads = self._threads, None
+        threads, self._threads[0] = self._threads[0], None
         if threads is not None:
             threads.shutdown(wait=True, cancel_futures=True)
 
@@ -423,9 +444,9 @@ class BasicLogin:
             self._counted -= 1
 
     def _check_threads(self) -> ThreadPoolExecutor:
-        if self._threads is None:
-            self._threads = ThreadPoolExecutor(max_workers=LOGIN_SLOTS, thread_name_prefix=LOGIN_THREAD_NAME)
-        return self._threads
+        if self._threads[0] is None:
+            self._threads[0] = ThreadPoolExecutor(max_workers=LOGIN_SLOTS, thread_name_prefix=LOGIN_THREAD_NAME)
+        return self._threads[0]
 
 
 async def not_ready(request: Request, exc: NotReady) -> JSONResponse:
